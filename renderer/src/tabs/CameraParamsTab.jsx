@@ -115,7 +115,6 @@ export function CameraParamsTab() {
       // Sequential, not parallel: each write returns the refreshed control list,
       // and a later write must see the state the earlier one produced (raising
       // exposure can change what the driver will accept for gain).
-      // eslint-disable-next-line no-await-in-loop
       await onSet(s.control, s.value);
     }
   }, [onSet]);
