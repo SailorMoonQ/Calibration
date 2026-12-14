@@ -184,6 +184,7 @@ export function LiveDetectedFrame({
   covCols = 8, covRows = 5,
   showCoverageGrid = false,
   showFootprint = false,  // accumulate + draw the detection-reachable heat
+  footprintResetKey = 0,  // a change wipes the accumulated heat (new capture session)
   // Polar ("dartboard") coverage for circular fisheye — rings × sectors over the
   // auto-detected image circle. Only the fisheye tab passes these.
   showPolarGrid = false,
@@ -231,7 +232,8 @@ export function LiveDetectedFrame({
     };
   }, [coverageCells, coverageCounts, fovMask, gridGuidance, gridTarget, covCols, covRows, showCoverageGrid, showFootprint,
       showPolarGrid, polarCells, polarCounts, polarGuidance, polarTarget, rings, sectors, guided, guidedExtent]);
-  // Persistent detection-footprint accumulator (reset when the stream restarts).
+  // Persistent detection-footprint accumulator (reset when the stream restarts
+  // or `footprintResetKey` changes).
   const footprintRef = useRef(new Float32Array(FP_COLS * FP_ROWS));
   // det_seq of the last detection already folded into the footprint, so the same
   // detection repainted across several video frames is accumulated only ONCE.
@@ -240,6 +242,13 @@ export function LiveDetectedFrame({
   const circleRef = useRef(null);
   const onCircleRef = useRef(onCircle);
   useEffect(() => { onCircleRef.current = onCircle; }, [onCircle]);
+
+  // The heat shows where the board has been reachable during THIS capture
+  // session, so it starts over with the session, not only with the stream.
+  useEffect(() => {
+    footprintRef.current = new Float32Array(FP_COLS * FP_ROWS);
+    fpDetSeqRef.current = -1;
+  }, [footprintResetKey]);
 
   // board key for effect deps
   const bType  = board?.type ?? 'chess';

@@ -42,6 +42,9 @@ export function useSmartCapture({
   const [counts, setCounts] = useState(() => new Array(geometry.totalCells).fill(0));
   const [autoHud, setAutoHud] = useState(null);
   const [guidedProgress, setGuidedProgress] = useState({ step: 0, shots: 0 });
+  // Bumped every time the capture session restarts. Per-session state this hook
+  // cannot reach (the footprint heat inside LiveDetectedFrame) keys on it.
+  const [sessionEpoch, setSessionEpoch] = useState(0);
 
   // Everything the per-frame handler reads goes through a ref, so `onMeta` keeps
   // a stable identity and the websocket inside LiveDetectedFrame is never torn
@@ -122,14 +125,22 @@ export function useSmartCapture({
     const total = geomRef.current.totalCells;
     setCounts(new Array(total).fill(0));
     cellTiltsRef.current = Array.from({ length: total }, () => []);
+    // Drop the stashed detection too. It can date from before the live view was
+    // last left, and a manual snap landing before the next live frame would
+    // tally those corners into the new session.
+    latestMetaRef.current = null;
     prevCornersRef.current = null;
     lastDetSeqRef.current = -1;
     dwellStartRef.current = 0;
     maxSharpRef.current = 0;
+    setAutoHud(null);
+    setSessionEpoch(epoch => epoch + 1);
     resetGuided();
   }, [resetGuided]);
 
-  // A new dataset folder is a new capture session.
+  // A new dataset folder is a new capture session. So is emptying the current
+  // one, but the path does not change then, so the page calls resetSession()
+  // itself from its clear handler.
   useEffect(() => { resetSession(); }, [datasetPath, resetSession]);
   // Switching capture mode restarts the checklist.
   useEffect(() => { resetGuided(); }, [mode, resetGuided]);
@@ -487,7 +498,7 @@ export function useSmartCapture({
   }, [enabled]);
 
   return {
-    onMeta, autoHud, counts, guidedProgress,
+    onMeta, autoHud, counts, guidedProgress, sessionEpoch,
     resetSession, markFromManualSnap, advanceGuidedShot, withSnapLock,
   };
 }
