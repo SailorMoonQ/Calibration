@@ -223,6 +223,9 @@ export function IntrinsicsTab({ active, tweaks }) {
       setSelected(1);
       setResult(null);
       setViewMode('live');
+      // An emptied folder is a fresh capture session: coverage, the guided
+      // checklist and the footprint heat all described frames that are gone.
+      capture.resetSession();
       setStatus(t('common.removedImages', { count: r.count }));
     } catch (e) { setStatus(t('common.clearFailed', { error: e.message }), true); }
   };
@@ -530,6 +533,7 @@ export function IntrinsicsTab({ active, tweaks }) {
                 guided={guidedOverlay}
                 guidedExtent={guidedExtent}
                 showFootprint={showFootprint}
+                footprintResetKey={capture.sessionEpoch}
                 mirror={mirror}/>
           : <LivePreview device={liveDevice} mirror={mirror}/>
       ) : datasetFiles.length > 0 && selectedPath ? (
