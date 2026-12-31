@@ -5,10 +5,13 @@ Clients call `.read()` to pull whatever is most recent — no queueing, no backp
 This decouples capture cadence from consumer cadence so slow clients don't stall the device."""
 from __future__ import annotations
 
+import glob
+import hashlib
 import logging
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -20,6 +23,8 @@ from . import control_store, roi_store, v4l2_controls
 
 log = logging.getLogger("calib.source")
 
+_NATIVE_API = {"darwin": cv2.CAP_AVFOUNDATION, "win32": cv2.CAP_DSHOW}.get(sys.platform)
+_CAMERA_PREFIX = "camera:"
 _DEV_RE = re.compile(r"/dev/video(\d+)$")
 _V4L2_SIZE_RE = re.compile(r"Size:\s*Discrete\s+(\d+)x(\d+)")
 
@@ -29,9 +34,38 @@ _V4L2_SIZE_RE = re.compile(r"Size:\s*Discrete\s+(\d+)x(\d+)")
 _DEFAULT_CLIP: tuple[int, int] = (720, 720)
 
 
-def _device_id(device: str) -> int | str:
-    m = _DEV_RE.match(device)
-    return int(m.group(1)) if m else device
+def _native_cameras(api: int):
+    from cv2_enumerate_cameras import enumerate_cameras
+
+    for camera in enumerate_cameras(api):
+        # Indices can change when a camera is unplugged. Bind saved ROIs to the
+        # device path and resolve its current index again immediately before open.
+        identity = camera.path or f"{camera.name}:{camera.index}"
+        key = _CAMERA_PREFIX + hashlib.sha256(identity.encode()).hexdigest()[:16]
+        yield key, camera
+
+
+def list_devices() -> list[dict[str, str]]:
+    if _NATIVE_API is not None:
+        return [
+            {"device": key, "label": f"{camera.index} · {camera.name}"}
+            for key, camera in _native_cameras(_NATIVE_API)
+        ]
+
+    paths = [p for p in glob.glob("/dev/video*") if _DEV_RE.fullmatch(p)]
+    return [{"device": p, "label": p} for p in sorted(paths, key=lambda p: int(p.removeprefix("/dev/video")))]
+
+
+def _open_device(device: str) -> cv2.VideoCapture:
+    if device.startswith(_CAMERA_PREFIX):
+        if _NATIVE_API is not None:
+            for key, camera in _native_cameras(_NATIVE_API):
+                if key == device:
+                    return cv2.VideoCapture(camera.index, _NATIVE_API)
+        raise RuntimeError("Camera disconnected. Rescan the camera list.")
+
+    match = _DEV_RE.fullmatch(device)
+    return cv2.VideoCapture(int(match.group(1)) if match else device)
 
 
 def list_resolutions(device: str) -> list[tuple[int, int]]:
@@ -159,53 +193,39 @@ class CameraSource:
         """Pre-open setup + cv2.VideoCapture creation. Pre-flight clears any latched
         manual-exposure state, picks MJPG, and applies _target_size when the user has
         explicitly requested a resolution. Must run before any concurrent read."""
-        # Replay the user's saved camera controls when they have chosen a preset;
-        # otherwise fall back to switching off any latched manual-exposure /
-        # dim-frame state. Both must run before VideoCapture acquires the device
-        # or the driver may ignore the change.
-        #
-        # The fallback is the historical behaviour and still guards the all-black
-        # frames some IMX307 modules latch into. It is skipped only when the user
-        # has explicitly configured controls — silently overwriting a deliberate
-        # manual exposure on every stream restart (resolution change, tab switch,
-        # backend reconnect) is worse than the risk it protects against, because
-        # it fails invisibly: the picture just changes brightness.
-        # Replay the saved ROI too — like the controls, it is a property of the
-        # camera rather than of this session, and a crop silently disappearing on
-        # a resolution change would invalidate whatever was calibrated with it.
         self._restore_roi()
-        saved = self._saved_controls()
-        if saved:
-            v4l2_controls.apply_controls(self.device, saved)
-        else:
-            _force_auto_exposure(self.device)
-        cap = cv2.VideoCapture(_device_id(self.device))
+        v4l2 = v4l2_controls.is_v4l2_device(self.device)
+        if v4l2:
+            saved = self._saved_controls()
+            if saved:
+                v4l2_controls.apply_controls(self.device, saved)
+            else:
+                _force_auto_exposure(self.device)
+
+        cap = _open_device(self.device)
         if not cap.isOpened():
-            raise RuntimeError(f"cannot open {self.device}")
-        # UVC webcams usually expose both YUYV and MJPG; YUYV eats far more USB
-        # bandwidth, which can cap effective fps even when the driver advertises 60.
-        # Requesting MJPG typically unlocks the full rate. Leave BUFFERSIZE at the
-        # driver default — setting it to 1 forces driver/consumer ping-pong over a
-        # single V4L2 buffer and halves throughput (observed: ~37 fps vs 60). Our
-        # grabber thread keeps the ring drained into `_latest`, so a larger ring
-        # doesn't increase latency.
-        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            cap.release()
+            raise RuntimeError("Cannot open camera. Check permissions and other camera apps.")
+
+        # Keep the high-throughput UVC settings on Linux. Other APIs negotiate
+        # their native pixel format and frame rate with the camera driver.
+        if v4l2:
+            cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
         if self._target_size is not None:
             cap.set(cv2.CAP_PROP_FRAME_WIDTH, self._target_size[0])
             cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._target_size[1])
-        cap.set(cv2.CAP_PROP_FPS, 60)
+        if v4l2:
+            cap.set(cv2.CAP_PROP_FPS, 60)
         return cap
 
     def start(self) -> None:
         with self._lock:
-            self._refs += 1
             if self.cap is not None:
+                self._refs += 1
                 return
-            try:
-                self.cap = self._open_cap()
-            except RuntimeError:
-                self._refs -= 1
-                raise
+
+            self.cap = self._open_cap()
+            self._refs += 1
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name=f"grab-{self.device}", daemon=True)
             self._thread.start()
@@ -238,9 +258,10 @@ class CameraSource:
             if thread is not None:
                 thread.join(timeout=1.0)
             self.cap.release()
-            self.cap = self._open_cap()
+            self.cap = None
             self._latest = None
             self._ticks.clear()
+            self.cap = self._open_cap()
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, name=f"grab-{self.device}", daemon=True)
             self._thread.start()
@@ -389,13 +410,16 @@ class CameraSource:
             if self._refs > 0 or self.cap is None:
                 return
             self._stop.set()
-        if self._thread:
-            self._thread.join(timeout=1.0)
-        if self.cap:
+
+            # The grabber never takes this lock. A concurrent start must wait
+            # until the old handle is gone before it can acquire a new one.
+            if self._thread:
+                self._thread.join(timeout=1.0)
             self.cap.release()
-        self.cap = None
-        self._latest = None
-        log.info("closed camera %s", self.device)
+            self.cap = None
+            self._latest = None
+            self._ticks.clear()
+            log.info("closed camera %s", self.device)
 
     def read(self) -> np.ndarray | None:
         frm = self._latest
@@ -418,6 +442,10 @@ class CameraSource:
         return (len(recent) - 1) / span if span > 0 else 0.0
 
     def info(self) -> dict:
+        with self._lock:
+            return self._capture_info()
+
+    def _capture_info(self) -> dict:
         if not self.cap:
             return {"device": self.device, "open": False}
         raw_w = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))

@@ -28,8 +28,8 @@ class SteamVRPoseSource(PoseSource):
             import triad_openvr  # type: ignore
         except ImportError as e:
             raise RuntimeError(
-                "triad-openvr not installed — run `pip install -e .[steamvr]` "
-                "and make sure SteamVR is running"
+                "SteamVR needs openvr and the triad_openvr submodule. "
+                "See the SteamVR setup in INSTALL.md."
             ) from e
 
         try:

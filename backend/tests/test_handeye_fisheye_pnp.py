@@ -15,8 +15,8 @@ def test_build_A_from_dataset_undistorts_fisheye_points(monkeypatch, tmp_path):
     calls = {"undistort": 0, "solve_dist": None}
 
     monkeypatch.setattr(handeye._io, "list_dataset", lambda _path: [str(img_path)])
-    monkeypatch.setattr(handeye._io, "load_image_gray", lambda _path: (np.zeros((240, 320), dtype=np.uint8), (320, 240)))
-    monkeypatch.setattr(handeye._io, "detect_board", lambda _gray, _board: (image_points, object_points))
+    points = (image_points, object_points)
+    monkeypatch.setattr(handeye._io, "detect_file", lambda _path, _board: (points, (320, 240)))
 
     def fake_undistort_points(points, K, D, P=None):
         calls["undistort"] += 1

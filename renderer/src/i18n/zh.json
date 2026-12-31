@@ -78,14 +78,14 @@
     "imagesInDataset": "数据集中有 {{count}} 张图像",
     "listingFailed": "列举失败：{{error}}",
     "noFrameSelected": "未选择要删除的帧",
-    "dropped": "已删除 {{name}} · ⌘Z 撤销",
+    "dropped": "已删除 {{name}} · {{mod}}Z 撤销",
     "dropFailed": "删除失败：{{error}}",
     "nothingToUndo": "无可撤销",
     "noImagesToRemove": "没有可移除的图像",
     "cancel": "取消",
     "delete": "删除",
     "confirmClear": "将此文件夹中的 {{count}} 张图像移入回收站？",
-    "removedImages": "已移除 {{count}} 张图像 · ⌘Z 撤销",
+    "removedImages": "已移除 {{count}} 张图像 · {{mod}}Z 撤销",
     "clearFailed": "清除失败：{{error}}",
     "undidClear": "已恢复 {{count}} 张图像",
     "undidSnap": "已撤销抓拍 · {{name}}",
@@ -93,7 +93,7 @@
     "undoFailed": "撤销失败：{{error}}",
     "pickCamera": "请先选择相机",
     "pickSessionFolder": "抓拍前请先选择会话文件夹",
-    "snapped": "已抓拍 → {{name}} · ⌘Z 撤销",
+    "snapped": "已抓拍 → {{name}} · {{mod}}Z 撤销",
     "snapFailed": "抓拍失败：{{error}}",
     "autoSnapped": "自动抓拍 → {{name}}（格 {{cell}}）",
     "autoSnapFailed": "自动抓拍失败：{{error}}",
@@ -110,6 +110,8 @@
     "close": "关闭"
   },
   "panels": {
+    "emptyResults": "暂无标定结果",
+    "resultsHint": "运行标定或加载已保存的结果，查看标定参数和误差。",
     "frames": "帧",
     "coverage": "覆盖率",
     "add": "+ 添加",
@@ -120,7 +122,7 @@
     "max": "最大",
     "noPerFrameLine1": "无逐帧",
     "noPerFrameLine2": "数据",
-    "perFrameRms": "逐帧 RMS",
+    "perFrameError": "逐帧误差",
     "framesCount": "{{count}} 帧",
     "residualDistribution": "残差分布",
     "cornersCount": "{{count}} 角点",
@@ -136,8 +138,8 @@
     "captureGuide": "把板子移到高亮的琥珀格",
     "runCalibration": "运行标定",
     "solving": "◉ 求解中…",
-    "shortcutRun": "⌘↵ 运行",
-    "shortcutExport": "⌘S 导出 YAML",
+    "shortcutRun": "{{mod}}↵ 运行",
+    "shortcutExport": "{{mod}}S 导出 YAML",
     "solver": "求解器",
     "iterations": "迭代次数",
     "finalCost": "最终代价",
@@ -180,6 +182,7 @@
     "use": "使用"
   },
   "preview": {
+    "unavailable": "相机不可用。请检查连接和相机权限，然后重新扫描。",
     "pickCamera": "选择相机以开始实时预览",
     "connecting": "连接中…",
     "capture": "采集",
@@ -200,7 +203,7 @@
     "orbitHint": "拖动旋转 · 滚动缩放"
   },
   "framePlaceholder": {
-    "pathOrPlaceholder": "/path/to/frames/"
+    "pathOrPlaceholder": "数据集文件夹"
   },
   "intrinsics": {
     "railTitle": "针孔内参",
@@ -613,7 +616,7 @@
     "setRejected": "驱动拒绝了 {{name}}：{{error}}",
     "presetFailed": "预设操作失败：{{error}}",
     "reason": {
-      "not-a-v4l2-device": "该源由 ROS2 驱动节点管理，曝光与增益无法在此调整，请到驱动侧设置。",
+      "not-a-v4l2-device": "曝光和增益控制需要 Linux V4L2。请在相机或驱动程序中调整此源的设置。",
       "v4l2-ctl-missing": "未安装 v4l2-ctl。安装 v4l-utils 后才能调整相机参数。",
       "no-controls-exposed": "该相机没有暴露任何可调控制项。",
       "v4l2-ctl-failed": "驱动没有响应控制项查询。"

@@ -1,3 +1,4 @@
+import { basename, childPath } from '../lib/paths.js';
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Section, Seg, Chk, Field, Matrix, KV } from '../components/primitives.jsx';
@@ -10,25 +11,23 @@ import {
   Scene3D, Frustum3D, HMD3D, Controller3D, Flange3D, Chessboard3D, RigidLink3D,
 } from '../components/scene3d.jsx';
 import {
-  FrameStrip, ErrorPanel, TargetPanel,
+  FrameStrip, ResultsPanel, ErrorPanel, TargetPanel,
   CaptureControls, SolverButton, SolverPanel,
   trafficKindForRms, trafficColor,
 } from '../components/panels.jsx';
 import { makeT, applyT, composeT } from '../lib/math3d.js';
-import { DEFAULT_BOARD } from '../lib/board.js';
+import { boardPayload, restoreBoard, DEFAULT_BOARD } from '../lib/board.js';
 import { computeCoverage, cellIndexFor } from '../lib/coverage.js';
 import { api, pickFolder, pickSaveFile, pickOpenFile, openPath, posesWsUrl } from '../api/client.js';
 import { speak } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
 
 const UNDO_LIMIT = 20;
-const basename = (p) => (p || '').split('/').pop();
-const CAMERA_INTRIX_PATH = '/mibot_env/configs/camera_intrix.yaml';
 const CAMERA_SLOT_RE = /(?:^|\/)(head|left|right|back)(?:\/|$)/;
 
 function cameraSlotFromSource(...sources) {
   for (const s of sources) {
-    const m = CAMERA_SLOT_RE.exec(s || '');
+    const m = CAMERA_SLOT_RE.exec((s || '').replaceAll('\\', '/'));
     if (m) return m[1];
   }
   return null;
@@ -258,7 +257,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
   const errByPath = useMemo(() => {
     if (!result?.ok) return null;
     const m = new Map();
-    (result.detected_paths || []).forEach((name, i) => m.set(name, result.per_frame_err?.[i] ?? 0));
+    (result.detected_paths || []).forEach((name, i) => m.set(name, result.per_frame_err?.[i] ?? null));
     return m;
   }, [result]);
 
@@ -288,11 +287,6 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     return () => { cancelled = true; };
   }, [datasetPath]);
 
-  const boardPayload = () => ({
-    type: board.type, cols: board.cols, rows: board.rows,
-    square: board.sq, marker: board.marker ?? null, dictionary: 'DICT_5X5_100',
-  });
-
   const onPickDataset = async () => {
     const p = await pickFolder(datasetPath || undefined);
     if (p) setDatasetPath(p);
@@ -307,7 +301,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     const p = await pickOpenFile({});
     if (!p) return;
     try {
-      const isCameraIntrix = p === CAMERA_INTRIX_PATH || p.endsWith(CAMERA_INTRIX_PATH);
+      const isCameraIntrix = basename(p) === 'camera_intrix.yaml';
       const slot = isCameraIntrix ? cameraSlotFromSource(liveDevice, datasetPath) : null;
       const resp = await api.loadCalibration(p, slot ? { slot } : {});
       const d = resp.data || {};
@@ -361,7 +355,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     const fname = basename(imagePath);
 
     if (lp) {
-      const posesPathLocal = `${dir}/poses.json`;
+      const posesPathLocal = childPath(dir, 'poses.json');
       const meta = { tracker_source: trackerSource, device: lp.device, kind };
       let appended = false;
       for (let attempt = 0; attempt < 2 && !appended; attempt++) {
@@ -399,7 +393,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
 
   const onDrop = async () => {
     if (!selectedPath) { setStatus(t('common.noFrameSelected')); return; }
-    const name = selectedPath.split('/').pop();
+    const name = basename(selectedPath);
     try {
       const r = await api.deleteFrame(selectedPath);
       pushUndo({ kind: 'drop', path: selectedPath, trashPath: r.trash_path });
@@ -423,13 +417,13 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
         const newLen = files?.length ?? 0;
         setSelected(Math.min(Math.max(1, selected), Math.max(1, newLen)));
         if (newLen === 0) setViewMode('live');
-        setStatus(t('common.undidSnap', { name: entry.path.split('/').pop() }));
+        setStatus(t('common.undidSnap', { name: basename(entry.path) }));
       } else if (entry.kind === 'drop') {
         await api.restoreFrame(entry.trashPath, entry.path);
         const files = await refreshDataset();
         const idx = files.findIndex(p => p === entry.path);
         if (idx >= 0) { setSelected(idx + 1); setViewMode('frame'); }
-        setStatus(t('common.undidDrop', { name: entry.path.split('/').pop() }));
+        setStatus(t('common.undidDrop', { name: basename(entry.path) }));
       }
     } catch (e) {
       stack.push(entry);
@@ -510,7 +504,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     try {
       const res = await api.calibrate('handeye', {
         method, kind, pattern: solvePattern,
-        board: boardPayload(),
+        board: boardPayload(board),
         dataset_path: datasetPath,
         poses_path: posesPath,
         K: camInt.K, D: camInt.D,
@@ -532,7 +526,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     try {
       await api.saveCalibration({
         path: p, kind: 'handeye',
-        result, board: boardPayload(), dataset_path: datasetPath || null,
+        result, board: boardPayload(board), dataset_path: datasetPath || null,
       });
       setStatus(t('common.saved', { path: p }));
     } catch (e) { setStatus(t('common.saveFailed', { error: e.message })); }
@@ -544,12 +538,14 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     try {
       const resp = await api.loadCalibration(p);
       const d = resp.data || {};
+      setBoard(current => restoreBoard(d.board, current));
       setResult({
         ok: true, rms: d.rms ?? 0,
         K: d.K || null, D: d.D || [], T: d.T || null,
         per_frame_err: d.frames?.per_frame_err || [],
-        per_frame_residuals: [], detected_paths: [],
-        iterations: 0,
+        per_frame_rotation_deg: d.frames?.per_frame_rotation_deg || [],
+        per_frame_residuals: [], detected_paths: d.frames?.names || [],
+        iterations: d.frames?.used || 0,
         // rms here is rotation rms (degrees); final_cost is translation rms (mm).
         // Prefer explicit rot_rms/pos_rms when the YAML carries them.
         final_cost: d.pos_rms ?? d.final_cost ?? 0,
@@ -579,7 +575,8 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     return [r(Math.atan2(R[2][1], R[2][2])), r(Math.atan2(-R[2][0], sy)), r(Math.atan2(R[1][0], R[0][0]))];
   })();
 
-  const histData = useMemo(() => result?.per_frame_err ?? [], [result]);
+  const rotationDeg = result?.per_frame_rotation_deg ?? [];
+  const translationMm = result?.per_frame_err ?? [];
 
   const rotRms = result?.ok ? result.rms : 0;
   const transRms = result?.ok ? result.final_cost : 0;
@@ -765,15 +762,19 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
           <Section title={t('handeye.cameraIntrinsics')} hint={camInt ? basename(camInt.path) : t('handeye.required')}>
             <button className="btn" onClick={onLoadIntrinsics}>{t('handeye.loadYamlCheck', { check: camInt ? '✓' : '' })}</button>
           </Section>
-          <TargetPanel board={board} onBoard={setBoard}/>
+          <TargetPanel board={board} onBoard={next => {
+            if (busy) return;
+            setBoard(next);
+            setResult(null);
+          }}/>
           <Section title={t('handeye.method')} hint={`${solvePattern.replace('_', '-')} · ${method}`}>
-            <Field label={t('handeye.pattern')}>
+            <Field stacked label={t('handeye.pattern')}>
               <Seg value={solvePattern} onChange={setSolvePattern} full options={[
                 {value:'eye_in_hand', label:t('handeye.eyeInHand')},
                 {value:'eye_to_hand', label:t('handeye.eyeToHand')},
               ]}/>
             </Field>
-            <Field label={t('handeye.methodLabel')}>
+            <Field stacked label={t('handeye.methodLabel')}>
               <Seg value={method} onChange={setMethod} full options={[
                 {value:'tsai',label:'Tsai'},{value:'park',label:'Park'},
                 {value:'horaud',label:'Horaud'},{value:'daniilidis',label:'Dan.'},{value:'andreff',label:'Andreff'}
@@ -786,7 +787,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             onSnap={onSnap} onDrop={onDrop}
             coverage={coverage.percent} coverageCells={coverage.cells}/>
         </div>
-        <SolverButton onSolve={onRun} busy={busy} label={t('handeye.solveAxxb')}
+        <SolverButton onSolve={onRun} onSave={result?.ok ? onSaveYaml : null} busy={busy} label={t('handeye.solveAxxb')}
           status={status}
           statusKind={
             !status ? undefined :
@@ -851,7 +852,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             ) : (
               <div className="mono" style={{
                 display:'flex', alignItems:'center', justifyContent:'center',
-                width:'100%', height:'100%', color:'var(--text-4)',
+                width:'100%', height:'100%', color:'var(--text-4)', padding:12, textAlign:'center',
               }}>{t('handeye.noFramePick')}</div>
             )}
           </div>
@@ -865,7 +866,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             {result?.ok ? `● ${rotRms.toFixed(2)}° / ${transRms.toFixed(1)} mm` : busy ? t('common.solvingDot') : t('common.idleDot')}
           </span>
         </div>
-        <div className="rail-scroll">
+        <ResultsPanel result={result} busy={busy}>
           <Section title={t('handeye.transform')}>
             <Matrix m={Tmat}/>
             <KV items={[
@@ -875,11 +876,11 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             ]}/>
           </Section>
           <ErrorPanel
-            rms={rotRms} frames={frames.map(f => f.err)} histData={histData}
+            rms={rotRms} frames={rotationDeg} histData={rotationDeg}
             title={t('handeye.rotationError')} unit="°"
             okBelow={HE_ROT_OK} warnBelow={HE_ROT_WARN}/>
           <ErrorPanel
-            rms={transRms} frames={frames.map(f => f.err)} histData={histData}
+            rms={transRms} frames={translationMm} histData={translationMm}
             title={t('handeye.translationError')} unit="mm"
             okBelow={HE_TRANS_OK} warnBelow={HE_TRANS_WARN}/>
           <Section title={t('handeye.consistency')} hint={t('handeye.consistencyHint')}>
@@ -893,7 +894,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             cost={transRms} costUnit="mm" costLabel={t('handeye.transRms')}
             cond={0}
             algo={t('handeye.algo', { method })}/>
-        </div>
+        </ResultsPanel>
         <div style={{ padding: 10, borderTop: '1px solid var(--border-soft)', background: 'var(--surface-2)', display: 'flex', gap: 6 }}>
           <button className="btn" style={{flex:1}} onClick={onLoadYaml}>{t('common.load')}</button>
           <button className="btn primary" style={{flex:1}} onClick={onSaveYaml} disabled={!result?.ok}>{t('common.saveYaml')}</button>

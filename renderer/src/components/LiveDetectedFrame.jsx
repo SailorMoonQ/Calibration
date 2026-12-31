@@ -1,3 +1,4 @@
+import { boardPayload } from '../lib/board.js';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { streamWsUrl } from '../api/client.js';
@@ -255,11 +256,14 @@ export function LiveDetectedFrame({
   const bCols  = board?.cols ?? 9;
   const bRows  = board?.rows ?? 6;
   const bSq    = board?.sq ?? 0.025;
-  const bMark  = board?.marker ?? null;
+  const bMark  = board ? boardPayload(board).marker : null;
+  const dictionary = board?.dictionary;
 
   useEffect(() => {
     if (!device) return;
     let cancelled = false;
+    let lastAcceptedSeq = -1;
+    let lastReadout = -Infinity;
     let pending = null;          // { bitmap, meta } awaiting paint
     let rafId = null;
     tickRef.current = { recent: [], last: 0 };
@@ -690,7 +694,7 @@ export function LiveDetectedFrame({
     (async () => {
       const url = await streamWsUrl(device, {
         fps, quality, detect,
-        board: { type: bType, cols: bCols, rows: bRows, sq: bSq, marker: bMark },
+        board: { type: bType, cols: bCols, rows: bRows, sq: bSq, marker: bMark, dictionary },
       });
       if (cancelled) return;
       const ws = new WebSocket(url);
@@ -707,19 +711,25 @@ export function LiveDetectedFrame({
         let bitmap;
         try { bitmap = await createImageBitmap(blob); }
         catch { return; }
-        if (cancelled) { bitmap.close(); return; }
+        if (cancelled || parsed.meta.seq <= lastAcceptedSeq) { bitmap.close(); return; }
+        lastAcceptedSeq = parsed.meta.seq;
 
         if (pending) pending.bitmap.close();
         pending = { bitmap, meta: parsed.meta };
         if (rafId == null) rafId = requestAnimationFrame(draw);
 
-        setMeta(parsed.meta);
+        // Drawing and capture decisions still consume every accepted frame.
+        // Updating the small numeric readout at 5 Hz avoids a React render per JPEG.
+        const now = performance.now();
+        if (now - lastReadout >= 200) {
+          lastReadout = now;
+          setMeta(parsed.meta);
+        }
         if (onMetaRef.current) {
           try { onMetaRef.current(parsed.meta); } catch { /* swallow */ }
         }
 
         // rolling client-side fps (arrival rate)
-        const now = performance.now();
         const t = tickRef.current;
         t.recent.push(now);
         while (t.recent.length > 30) t.recent.shift();
@@ -731,10 +741,10 @@ export function LiveDetectedFrame({
           }
         }
       };
-      ws.onerror = () => !cancelled && setErr('ws error');
+      ws.onerror = () => !cancelled && setErr('unavailable');
       ws.onclose = (ev) => {
         if (cancelled) return;
-        if (ev.code !== 1000 && ev.code !== 1001) setErr(`ws closed (${ev.code})`);
+        if (ev.code !== 1000 && ev.code !== 1001) setErr('unavailable');
       };
     })();
 
@@ -750,7 +760,7 @@ export function LiveDetectedFrame({
       setCapFps(null);
       setErr(null);
     };
-  }, [device, fps, quality, detect, bType, bCols, bRows, bSq, bMark, showCorners, showOrigin]);
+  }, [device, fps, quality, detect, bType, bCols, bRows, bSq, bMark, dictionary, showCorners, showOrigin]);
 
   const placeholderStyle = {
     display: 'flex', alignItems: 'center', justifyContent: 'center',
@@ -760,7 +770,7 @@ export function LiveDetectedFrame({
     return <div style={{ ...placeholderStyle, color: 'var(--view-text-2)' }}>{t('preview.pickCamera')}</div>;
   }
   if (err) {
-    return <div style={{ ...placeholderStyle, color: 'var(--err)', padding: 16, textAlign: 'center' }}>{err}</div>;
+    return <div style={{ ...placeholderStyle, color: 'var(--err)', padding: 16, textAlign: 'center' }}>{err === 'unavailable' ? t('preview.unavailable') : err}</div>;
   }
 
   const w = meta?.image_size?.[0];

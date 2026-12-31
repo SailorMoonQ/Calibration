@@ -24,7 +24,10 @@ i18n.use(initReactI18next).init({
   lng,
   fallbackLng: 'en',
   supportedLngs: SUPPORTED_LANGS,
-  interpolation: { escapeValue: false },
+  interpolation: {
+    escapeValue: false,
+    defaultVariables: { mod: globalThis.window?.calib?.platform === 'darwin' ? '⌘' : 'Ctrl+' },
+  },
 });
 
 if (typeof document !== 'undefined') {

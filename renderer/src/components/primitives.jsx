@@ -1,8 +1,8 @@
 import React from 'react';
 
-export function Field({ label, children, hint }) {
+export function Field({ label, children, hint, stacked }) {
   return (
-    <div className="field" title={hint}>
+    <div className={stacked ? 'field stacked' : 'field'} title={hint}>
       <label>{label}</label>
       <div className="control">{children}</div>
     </div>
@@ -126,7 +126,7 @@ export function Spark({ data, w = 200, h = 44, color = 'var(--accent)', threshol
 export function Histogram({ data, bins = 20, w = 280, h = 60, color = 'var(--accent)', unit = 'px' }) {
   if (!data?.length) return null;
   const counts = Array(bins).fill(0);
-  const max = Math.max(...data) || 1;  // avoid div-by-zero when all values are 0
+  const max = data.reduce((peak, value) => Math.max(peak, value), 0) || 1;
   data.forEach(v => {
     const b = Math.min(bins - 1, Math.floor(v / max * bins));
     counts[b]++;

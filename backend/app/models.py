@@ -105,6 +105,8 @@ class CalibrationResult(BaseModel):
     T: list[list[float]] | None = None  # hand-eye / extrinsics result
     image_size: tuple[int, int] | None = None
     per_frame_err: list[float] = Field(default_factory=list)
+    # Hand-eye translation errors are in per_frame_err (mm).
+    per_frame_rotation_deg: list[float] = Field(default_factory=list, exclude_if=lambda v: not v)
     # aligned with detected_paths; each entry is a list of [x, y, ex, ey]
     # where (ex, ey) = detected - reprojected (image-space pixels)
     per_frame_residuals: list[list[tuple[float, float, float, float]]] = Field(default_factory=list)

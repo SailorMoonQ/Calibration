@@ -1,15 +1,12 @@
-# 运行时依赖
 fastapi>=0.115
 uvicorn[standard]>=0.32
-pydantic>=2.9
+pydantic>=2.12,<3
+# ROS 2 Humble's cv_bridge requires the NumPy 1.x ABI.
 numpy>=1.26,<2
-# 非 contrib 即可: 仅用 aruco/charuco, 自 OpenCV 4.7 已并入主仓库 objdetect。
-opencv-python>=4.10
-# 标定板页面导出 PDF 用 (OpenCV 只能写位图, PDF 才能把页面尺寸以点写死)。
+opencv-python-headless>=4.10,<4.12
+cv2-enumerate-cameras>=1.4,<2 ; sys_platform == "win32" or sys_platform == "darwin"
 pillow>=10.0
 ruamel.yaml>=0.18
 cryptography>=42
 qrcode>=7.4
-# 测试用 (运行时后端不 import scipy, 仅 test_pico_pose 用到)。
-# pyinstaller 是纯构建依赖, 由 scripts/build-backend.sh 单独安装, 不进运行时契约。
-scipy>=1.13
+mcap-protobuf-support>=0.5

@@ -1,5 +1,6 @@
 import json
 import math
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,7 @@ def _interp(points, x):
     if x >= xs[-1]:
         k = math.log(ys[-1] / ys[-2]) / math.log(xs[-1] / xs[-2])
         return ys[-1] * (x / xs[-1]) ** k
-    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+    for (x0, y0), (x1, y1) in pairwise(points):
         if x0 <= x <= x1:
             f = (x - x0) / (x1 - x0)
             return y0 + f * (y1 - y0)
@@ -55,7 +56,7 @@ def _inv_interp(points, y):
     if y >= ys[-1]:
         k = math.log(ys[-1] / ys[-2]) / math.log(xs[-1] / xs[-2])
         return xs[-1] * (y / ys[-1]) ** (1 / k)
-    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+    for (x0, y0), (x1, y1) in pairwise(points):
         if y0 <= y <= y1:
             f = (y - y0) / (y1 - y0)
             return x0 + f * (x1 - x0)
@@ -236,7 +237,7 @@ def test_gain_is_raised_only_after_exposure_hits_the_blur_limit():
     t = Targets(exposure_max_ms=16.0, allow_exceed_blur=False)
     state, _, hist, _ = run_loop(cam, t, LIMITS)
     # Whenever gain went up, exposure was already at (or above) the cap.
-    for (prev, _), (cur, _) in zip(hist, hist[1:]):
+    for (prev, _), (cur, _) in pairwise(hist):
         if cur.gain > prev.gain:
             assert prev.exposure >= int(16.0 / EXPOSURE_UNIT_MS) - 1, \
                 f"gain rose at exposure {prev.exposure}, below the blur cap"

@@ -1,15 +1,13 @@
-"""Singleton registry of image sources keyed by an opaque string. /dev/video* keys
+"""Singleton registry of image sources keyed by an opaque string. Native cameras
 go to CameraSource (USB); ros2:<topic> keys go to Ros2ImageSource. Refcount-aware
 start/stop so multiple consumers share one capture."""
 from __future__ import annotations
 
-import glob
-import logging
 import threading
 
-from app.sources.opencv import CameraSource
+from app.sources.opencv import CameraSource, list_devices
 
-log = logging.getLogger("calib.source.mgr")
+__all__ = ["get", "list_devices", "release", "shutdown_all"]
 
 _sources: dict = {}
 _lock = threading.Lock()
@@ -38,13 +36,6 @@ def release(key: str) -> None:
         src = _sources.get(key)
     if src:
         src.stop()
-
-
-def list_devices() -> list[dict]:
-    """USB cameras only — ROS2 topic listing is a separate endpoint so the
-    renderer doesn't have to disambiguate transports at every call site."""
-    paths = sorted(glob.glob("/dev/video*"))
-    return [{"device": p, "label": p} for p in paths]
 
 
 def shutdown_all() -> None:

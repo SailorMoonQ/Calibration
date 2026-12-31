@@ -1,62 +1,68 @@
 # Calibration Workbench
 
-Camera / fish-eye / hand-eye / kinematic-chain calibration GUI for VR rigs (HMD + controller + SteamVR + gripper).
+A desktop app for pinhole, fisheye, hand-eye and rigid-link calibration. Capture images, inspect detections and residuals, and export calibration results as YAML or JSON. The interface supports English and Chinese.
 
-Ships as a single-file AppImage on Linux (Windows / macOS later). User double-clicks, it runs — no Python or Node runtime to install.
+## Desktop builds
 
-## Architecture
+| System | CPU | Package | Live camera |
+| --- | --- | --- | --- |
+| Windows | x86-64 | Setup or portable EXE | DirectShow |
+| Linux | x86-64, ARM64 | AppImage per architecture | V4L2 |
+| macOS | Apple silicon (ARM64) | DMG | AVFoundation |
 
-```
-┌──────────────────────────────┐          ┌──────────────────────────────┐
-│  Electron renderer (React)   │   WS +   │  Python sidecar (FastAPI)    │
-│  - modular UI, SVG viewport  │◄────────►│  - OpenCV calibration        │
-│  - talks REST / WS to local  │  REST    │  - SteamVR pose stream       │
-│    port chosen at startup    │          │  - frozen into one binary    │
-└──────────────────────────────┘          └──────────────────────────────┘
-         │                                         ▲
-         └── spawned + monitored by Electron main ─┘
-```
+Each native build includes Electron, the renderer, fonts and a Python/OpenCV runtime. Ordinary camera and dataset workflows run offline without installing Python or Node.js. Exposure presets, automatic tuning and driver mode enumeration require Linux V4L2 and `v4l2-ctl`. ROS 2 and tracker SDKs use a separate Python environment.
 
-See `electron/sidecar.js` for the port-discovery + lifecycle logic; see `backend/app/` for the Python side.
+See [installation and optional hardware](INSTALL.md) for permissions, save locations, signing status and SDK setup.
 
-## Layout
+## Development
 
-```
-electron/       Electron main process (Node) — window, IPC, sidecar spawner
-renderer/       React renderer (Vite) — tabs/panels/viewport/scene3d components
-backend/        FastAPI + OpenCV calibration service (frozen with PyInstaller)
-scripts/        dev.sh, build-backend.sh
+Use Node.js 24 and CPython 3.12 with the same architecture as the target. Run these commands at the repository root. Python 3.10 and 3.11 are also supported for source development.
+
+On Linux or macOS, create and activate a virtual environment.
+
+```sh
+python3.12 -m venv backend/.venv
+source backend/.venv/bin/activate
 ```
 
-## Develop (Linux)
+On Windows, use PowerShell.
 
-Prereqs: Node 20+, Python 3.10+, system OpenGL libs for SteamVR (optional).
-
-```bash
-./scripts/dev.sh
+```powershell
+py -3.12 -m venv backend\.venv
+.\backend\.venv\Scripts\Activate.ps1
 ```
 
-That creates `backend/.venv`, installs Python deps, runs `npm install`, then starts Vite + Electron concurrently. Electron itself spawns the Python sidecar on a free localhost port and waits for `/health` before opening the window. Hot-reload works for the renderer; restart the script to pick up backend changes.
+Then install dependencies and start the desktop app.
 
-## Build a Linux AppImage
-
-```bash
-npm run build:linux
+```sh
+python -m pip install -e "./backend[dev]"
+npm ci
+npm run dev
 ```
 
-This runs:
-1. `vite build` — renderer into `renderer/dist/`
-2. `scripts/build-backend.sh` — PyInstaller `--onefile` → `backend/dist/calib-backend`
-3. `electron-builder --linux` — bundles both into `dist/Calibration Workbench-<ver>-x64.AppImage`
+For a quick source launch on Linux or macOS, `./scripts/dev.sh` uses `python3` to create the environment if missing, installs runtime dependencies, and starts the app. Restart after backend changes. Vite reloads the renderer automatically.
 
-The user double-clicks the AppImage; Electron main locates the frozen Python binary under `resources/backend/calib-backend` and launches it as a child process.
+## Tests and packaging
 
-## Status
+Run from the repository root with the environment activated. Build separately on each OS and CPU architecture, since PyInstaller freezes the host Python runtime. Use a clean virtual environment for packaging.
 
-**Phase 1 (this commit) — scaffold.** Full modular UI (six tabs matching the design), Electron + Python wiring, AppImage build pipeline. Calibration endpoints are stubs that report `ok=false`.
+```sh
+python -m ruff check backend
+python -m pytest -q backend/tests
+npm run lint
+npm test
+npm run build
+npm run smoke
+```
 
-**Phase 2 — wire OpenCV.** Each file under `backend/app/calib/` has a `TODO` marking the exact `cv2.*` call to plug in (`calibrateCamera`, `fisheye.calibrate`, `stereoCalibrate`, `calibrateHandEye`, + `scipy.optimize.least_squares` for the joint chain solve). Live streams: replace the WS heartbeat in `api/routes.py` with MJPEG from the camera source and SteamVR pose polling.
+`npm run build` checks translations, builds the renderer, freezes the backend into `backend/dist/calib-backend/`, and packages the native app under `dist/`. The platform aliases are `build:linux`, `build:win` and `build:mac`. Local builds never publish releases.
 
-## Keyboard
+`npm run smoke` launches the unpacked app with a temporary profile and dataset. It tests startup, native camera discovery, a WebSocket heartbeat, ChArUco detection, Unicode paths, recording, the solver shortcut and navigation. On headless Linux use `xvfb-run -a npm run smoke`. To exercise an AppImage directly, pass its path after `npm run smoke --`.
 
-- `Ctrl+,` — toggle tweaks panel (theme / density / accent hue)
+[CI](.github/workflows/ci.yml) runs the checks on four native runners. The [release workflow](.github/workflows/release.yml) reuses those jobs for version tags and checks that all five installers exist before publishing.
+
+## Runtime
+
+- [Electron](electron/main.js) manages the desktop window, native dialogs and keyboard conventions. [The launcher](electron/sidecar.js) starts one loopback service on an available port, waits for its health check and stops it on quit.
+- [The renderer](renderer/src) uses local HTTP and WebSocket connections. Use Ctrl+Enter to solve, Ctrl+S to save and Ctrl+Comma for settings. On macOS use Command in place of Ctrl.
+- [The backend](backend/app) performs camera capture, detection and solving. Preview and solve share up to 256 full-resolution detection results keyed by image content and board parameters. The cache keeps corner coordinates, never decoded images.

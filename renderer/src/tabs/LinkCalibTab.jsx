@@ -1,10 +1,11 @@
+import { basename } from '../lib/paths.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Section, Seg, Chk, Field, Matrix, KV } from '../components/primitives.jsx';
 import {
   Scene3D, Tracker3D, Controller3D, Traj3D, RigidLink3D, Ground3D,
 } from '../components/scene3d.jsx';
-import { ErrorPanel, SolverPanel, trafficKindForRms, trafficColor } from '../components/panels.jsx';
+import { ResultsPanel, ErrorPanel, SolverPanel, trafficKindForRms, trafficColor } from '../components/panels.jsx';
 import { applyT, invT } from '../lib/math3d.js';
 import { api, pickSaveFile, pickOpenFile, recording } from '../api/client.js';
 import { useReportPoses } from '../lib/telemetry.jsx';
@@ -639,7 +640,7 @@ export function LinkCalibTab({ solvePattern }) {
             {result?.ok ? `● ${transRms.toFixed(2)} mm` : busy ? t('common.solvingDot') : t('common.idleDot')}
           </span>
         </div>
-        <div className="rail-scroll">
+        <ResultsPanel result={result} busy={busy}>
           <Section title={t('link.tLabel', { label: linkLabel })}>
             <Matrix m={Tmat}/>
             <KV items={[
@@ -664,7 +665,7 @@ export function LinkCalibTab({ solvePattern }) {
             cost={transRms} costUnit="mm" costLabel={t('link.transRms')}
             cond={0}
             algo={t('link.solverAlgo')}/>
-        </div>
+        </ResultsPanel>
         <div style={{ padding: 10, borderTop: '1px solid var(--border-soft)', background: 'var(--surface-2)', display: 'flex', gap: 6 }}>
           <button className="btn" style={{flex:1}} onClick={onLoadYaml}>{t('common.load')}</button>
           <button className="btn primary" style={{flex:1}} onClick={onSaveYaml} disabled={!result?.ok}>{t('common.saveYaml')}</button>
@@ -724,7 +725,7 @@ function SlotCard({
           {slot.recording && <div className="mono" style={{ fontSize: 10.5 }}>{t('link.samplesBuffered', { count: liveCount })}</div>}
           {slot.recordedPath && (
             <div className="mono" style={{ fontSize: 10.5, color:'var(--text-3)' }}>
-              {t('link.savedSlot', { name: slot.recordedPath.split('/').pop(), count: slot.recCount })}
+              {t('link.savedSlot', { name: basename(slot.recordedPath), count: slot.recCount })}
             </div>
           )}
         </>

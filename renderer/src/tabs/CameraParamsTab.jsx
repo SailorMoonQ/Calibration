@@ -251,7 +251,7 @@ export function CameraParamsTab() {
         <div className="vp-body vp-split" style={{ gridTemplateColumns: '1fr' }}>
           <div className="vp-cell">
             <span className="vp-label">
-              {liveDevice ? t('cameraParams.liveLabel', { device: liveDevice }) : t('cameraParams.noCamera')}
+              {liveDevice ? t('cameraParams.liveLabel', { device: cam.deviceLabel }) : t('cameraParams.noCamera')}
             </span>
             {liveDevice
               ? <LivePreview device={liveDevice} onCanvas={onCanvas}/>

@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Section, Seg, Field } from './primitives.jsx';
 import { Ros2TopicPicker } from './Ros2TopicPicker.jsx';
@@ -17,24 +17,26 @@ export function useCameraSource({ pollEnabled = true } = {}) {
   const [streamInfo, setStreamInfo] = useState(null);
   const [availableResolutions, setAvailableResolutions] = useState([]);
 
-  const rescanDevices = useCallback(() => {
-    return api.listStreamDevices()
-      .then(r => { setDevices(r.cameras || []); return r; })
-      .catch(() => ({ cameras: [] }));
-  }, []);
+  const [scanId, setScanId] = useState(0);
+  const [scanFailed, setScanFailed] = useState(false);
+  const deviceLabel = devices.find(d => d.device === liveDevice)?.label || liveDevice;
 
-  // Initial device enumeration; auto-pick the first device if the parent
-  // hasn't already chosen one.
   useEffect(() => {
+    if (sourceMode !== 'live') return;
     let cancelled = false;
     api.listStreamDevices().then(r => {
       if (cancelled) return;
       const list = r.cameras || [];
       setDevices(list);
-      setLiveDevice(prev => prev || list[0]?.device || '');
-    }).catch(() => {});
+      setScanFailed(false);
+      // Never silently switch an active calibration to a different camera.
+      setLiveDevice(prev => {
+        if (!prev) return list[0]?.device || '';
+        return list.some(d => d.device === prev) ? prev : '';
+      });
+    }).catch(() => { if (!cancelled) setScanFailed(true); });
     return () => { cancelled = true; };
-  }, []);
+  }, [sourceMode, scanId]);
 
   // Driver-advertised modes for the picked device. ros2 sources return [] from
   // the backend; USB cameras return whatever v4l2-ctl enumerates.
@@ -68,7 +70,8 @@ export function useCameraSource({ pollEnabled = true } = {}) {
     ros2Topic, setRos2Topic,
     streamInfo, setStreamInfo,
     availableResolutions,
-    rescanDevices,
+    deviceLabel, scanFailed,
+    rescanDevices: () => setScanId(id => id + 1),
   };
 }
 
@@ -80,7 +83,7 @@ export function CameraSourcePanel({ source, onLivePreview }) {
     ros2Topic, setRos2Topic,
     streamInfo, setStreamInfo,
     availableResolutions,
-    rescanDevices,
+    deviceLabel, scanFailed, rescanDevices,
   } = source;
 
   const onModeChange = (v) => {
@@ -95,7 +98,7 @@ export function CameraSourcePanel({ source, onLivePreview }) {
       hint={sourceMode === 'live'
         ? (streamInfo?.open
             ? `${streamInfo.width}×${streamInfo.height} · ${streamInfo.capture_fps?.toFixed(1) ?? '—'} fps`
-            : (liveDevice || t('cameraSource.noDevice')))
+            : (deviceLabel || t('cameraSource.noDevice')))
         : (ros2Topic || t('cameraSource.noTopic'))
       }
       right={<Seg value={sourceMode} onChange={onModeChange} options={[
@@ -105,6 +108,7 @@ export function CameraSourcePanel({ source, onLivePreview }) {
     >
       {sourceMode === 'live' ? (
         <>
+          {scanFailed && <div role="alert" style={{ color: 'var(--err)' }}>{t('preview.unavailable')}</div>}
           <Field label={t('cameraSource.device')}>
             <select className="select" value={liveDevice} onChange={e => setLiveDevice(e.target.value)}>
               <option value="">{t('common.none')}</option>

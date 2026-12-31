@@ -109,10 +109,9 @@ def _build_A_from_dataset(req: HandEyeRequest) -> tuple[list[np.ndarray], list[s
     names: list[str] = []
     for p in paths:
         try:
-            gray, _sz = _io.load_image_gray(p)
+            res, _sz = _io.detect_file(p, req.board)
         except FileNotFoundError:
             continue
-        res = _io.detect_board(gray, req.board)
         if res is None:
             continue
         img, obj = res
@@ -198,16 +197,6 @@ def _frame_deviations(X: np.ndarray, A: list[np.ndarray], B: list[np.ndarray]) -
     return rot_errs, trans_errs
 
 
-def _consistency(X: np.ndarray, A: list[np.ndarray], B: list[np.ndarray]) -> tuple[float, float]:
-    """RMS rotational (deg) and translational (mm) consistency vs the mean pose."""
-    if len(A) < 2:
-        return 0.0, 0.0
-    rot_errs, trans_errs = _frame_deviations(X, A, B)
-    rot_rms = float(np.sqrt(np.mean(np.square(rot_errs))))
-    trans_rms = float(np.sqrt(np.mean(np.square(trans_errs))))
-    return rot_rms, trans_rms
-
-
 def calibrate(req: HandEyeRequest) -> CalibrationResult:
     try:
         A, B, names = _match_AB(req)
@@ -237,14 +226,9 @@ def calibrate(req: HandEyeRequest) -> CalibrationResult:
         return CalibrationResult(ok=False, rms=0.0, message=f"cv2.calibrateHandEye failed: {e}")
 
     X = _to_T(R_X, t_X)
-    rot_rms, trans_rms = _consistency(X, A, B)
-
-    # per-frame "error" = translational deviation (mm) from the MEAN base→board
-    # pose. Mean-referenced (not a single frame), so no frame is ever forced to
-    # 0.00 and the values stay stable when frames are added/removed.
-    per_frame_err: list[float] = []
-    if len(A) >= 2:
-        _rot_dev, per_frame_err = _frame_deviations(X, A, B)
+    rotation_deg, translation_mm = _frame_deviations(X, A, B)
+    rot_rms = float(np.sqrt(np.mean(np.square(rotation_deg))))
+    trans_rms = float(np.sqrt(np.mean(np.square(translation_mm))))
 
     log.info("handeye(%s/%s/%s) pairs=%d · rot_rms=%.3f° trans_rms=%.2fmm",
              req.kind, req.method, req.pattern, len(A), rot_rms, trans_rms)
@@ -253,7 +237,8 @@ def calibrate(req: HandEyeRequest) -> CalibrationResult:
         ok=True,
         rms=float(rot_rms),           # primary scalar: rotational consistency (degrees)
         T=X.tolist(),
-        per_frame_err=per_frame_err,
+        per_frame_err=translation_mm,
+        per_frame_rotation_deg=rotation_deg,
         per_frame_residuals=[],
         detected_paths=names,
         iterations=len(A),

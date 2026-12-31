@@ -145,8 +145,8 @@ def _relativize_paths(paths: list[str], base: str | None) -> list[str]:
     """Return paths relative to `base` when every entry is inside `base`; else basenames."""
     if not paths:
         return []
-    if base and all(os.path.isabs(p) and (p == base or p.startswith(base.rstrip("/") + "/")) for p in paths):
-        return [os.path.relpath(p, base) for p in paths]
+    if base and all(Path(p).is_absolute() and Path(p).is_relative_to(base) for p in paths):
+        return [Path(p).relative_to(base).as_posix() for p in paths]
     return [os.path.basename(p) for p in paths]
 
 
@@ -159,6 +159,7 @@ def _build_camera_doc(payload: CalibrationSavePayload) -> dict:
         "image_size": list(r.image_size) if r.image_size else None,
     }
     if payload.board is not None:
+        doc["board"] = payload.board.model_dump()
         doc["pattern_size"] = [int(payload.board.cols), int(payload.board.rows)]
         doc["square_size_m"] = round(float(payload.board.square), 6)
     doc["num_detections"] = len(r.detected_paths)
@@ -203,6 +204,10 @@ def _build_legacy_doc(payload: CalibrationSavePayload) -> dict:
         "used": len(r.detected_paths),
         "per_frame_err": [round(float(e), 6) for e in r.per_frame_err],
     }
+    if payload.kind == "handeye":
+        doc["pos_rms"] = round(float(r.final_cost), 6)
+        doc["frames"]["per_frame_rotation_deg"] = [round(e, 6) for e in r.per_frame_rotation_deg]
+        doc["frames"]["names"] = [os.path.basename(p) for p in r.detected_paths]
     return doc
 
 
@@ -214,7 +219,7 @@ def save_calibration(payload: CalibrationSavePayload) -> Path:
 
     out = Path(payload.path)
     out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w") as f:
+    with out.open("w", encoding="utf-8") as f:
         if _is_json_path(out):
             json.dump(doc, f, indent=2, sort_keys=False)
             f.write("\n")
@@ -251,7 +256,7 @@ def _camera_sn(slot: str, configs_dir: Path) -> str | None:
     if not sn_file.exists():
         return None
     try:
-        with sn_file.open("r") as f:
+        with sn_file.open("r", encoding="utf-8") as f:
             data = _yaml.load(f) or {}
         v = data.get(slot) if isinstance(data, dict) else None
         return str(v) if v is not None else None
@@ -330,7 +335,7 @@ def export_camera_intrinsics(
     doc = None
     backup: Path | None = None
     if out.exists():
-        with out.open("r") as f:
+        with out.open("r", encoding="utf-8") as f:
             doc = rt.load(f)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         backup = out.with_name(out.name + f".{stamp}.bak")
@@ -359,7 +364,7 @@ def export_camera_intrinsics(
         entry["image_size"] = _flow_list(size)
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w") as f:
+    with out.open("w", encoding="utf-8") as f:
         rt.dump(doc, f)
     if backup is not None:
         _prune_backups(out)
@@ -373,7 +378,7 @@ def export_camera_intrinsics(
 
 def load_calibration(path: str, *, slot: str | None = None) -> CalibrationLoadResponse:
     p = Path(path)
-    with p.open("r") as f:
+    with p.open("r", encoding="utf-8") as f:
         text = f.read()
     if _is_json_path(p):
         data = json.loads(text) if text.strip() else {}

@@ -1,3 +1,4 @@
+import { basename } from '../paths.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { analyzeBoard, boardTiltDeg } from '../boardMetrics.js';
 import {
@@ -414,7 +415,7 @@ export function useSmartCapture({
           setGuidedProgress({ step: guidedStepRef.current, shots: newShots });
         }
         setStatusRef.current?.(t('common.autoSnapped', {
-          name: r.path.split('/').pop(), cell: guidedStepRef.current,
+          name: basename(r.path), cell: guidedStepRef.current,
         }));
       });
       return;
@@ -487,7 +488,7 @@ export function useSmartCapture({
     runAutoSnap((r) => {
       markFromManualSnap();
       setStatusRef.current?.(t('common.autoSnapped', {
-        name: r.path.split('/').pop(), cell: cell ?? 0,
+        name: basename(r.path), cell: cell ?? 0,
       }));
     });
   }, [markFromManualSnap, runAutoSnap, steer, steerSweep]);

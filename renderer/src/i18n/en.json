@@ -78,14 +78,14 @@
     "imagesInDataset": "{{count}} images in dataset",
     "listingFailed": "listing failed: {{error}}",
     "noFrameSelected": "no frame selected to drop",
-    "dropped": "dropped {{name}} · ⌘Z to undo",
+    "dropped": "dropped {{name}} · {{mod}}Z to undo",
     "dropFailed": "drop failed: {{error}}",
     "nothingToUndo": "nothing to undo",
     "noImagesToRemove": "no images to remove",
     "cancel": "Cancel",
     "delete": "Delete",
     "confirmClear": "Delete {{count}} images in this folder to trash?",
-    "removedImages": "removed {{count}} images · ⌘Z to undo",
+    "removedImages": "removed {{count}} images · {{mod}}Z to undo",
     "clearFailed": "clear failed: {{error}}",
     "undidClear": "restored {{count}} images",
     "undidSnap": "undid snap · {{name}}",
@@ -93,7 +93,7 @@
     "undoFailed": "undo failed: {{error}}",
     "pickCamera": "pick a camera first",
     "pickSessionFolder": "pick a session folder before snapping",
-    "snapped": "snapped → {{name}} · ⌘Z to undo",
+    "snapped": "snapped → {{name}} · {{mod}}Z to undo",
     "snapFailed": "snap failed: {{error}}",
     "autoSnapped": "auto-snapped → {{name}} (cell {{cell}})",
     "autoSnapFailed": "auto-snap failed: {{error}}",
@@ -110,6 +110,8 @@
     "close": "Close"
   },
   "panels": {
+    "emptyResults": "No calibration results yet",
+    "resultsHint": "Run calibration or load a saved result to inspect the solution and its errors.",
     "frames": "frames",
     "coverage": "coverage",
     "add": "+ add",
@@ -120,7 +122,7 @@
     "max": "max",
     "noPerFrameLine1": "no per-frame",
     "noPerFrameLine2": "data",
-    "perFrameRms": "Per-frame RMS",
+    "perFrameError": "Per-frame error",
     "framesCount": "{{count}} frames",
     "residualDistribution": "Residual distribution",
     "cornersCount": "{{count}} corners",
@@ -136,8 +138,8 @@
     "captureGuide": "move the board to the amber cell",
     "runCalibration": "Run calibration",
     "solving": "◉ solving…",
-    "shortcutRun": "⌘↵ run",
-    "shortcutExport": "⌘S export YAML",
+    "shortcutRun": "{{mod}}↵ run",
+    "shortcutExport": "{{mod}}S export YAML",
     "solver": "Solver",
     "iterations": "iterations",
     "finalCost": "final cost",
@@ -180,6 +182,7 @@
     "use": "use"
   },
   "preview": {
+    "unavailable": "Camera unavailable. Check the connection and camera permissions, then rescan.",
     "pickCamera": "pick a camera to start the live preview",
     "connecting": "connecting…",
     "capture": "capture",
@@ -200,7 +203,7 @@
     "orbitHint": "drag to orbit · scroll to zoom"
   },
   "framePlaceholder": {
-    "pathOrPlaceholder": "/path/to/frames/"
+    "pathOrPlaceholder": "Dataset folder"
   },
   "intrinsics": {
     "railTitle": "Pinhole Intrinsics",
@@ -613,7 +616,7 @@
     "setRejected": "the driver rejected {{name}}: {{error}}",
     "presetFailed": "preset operation failed: {{error}}",
     "reason": {
-      "not-a-v4l2-device": "This source is managed by its ROS2 driver node, so its exposure and gain cannot be changed from here. Adjust them on the driver instead.",
+      "not-a-v4l2-device": "Exposure and gain controls require Linux V4L2. Use the camera or driver settings for this source.",
       "v4l2-ctl-missing": "v4l2-ctl is not installed. Install v4l-utils to adjust camera parameters.",
       "no-controls-exposed": "This camera exposes no adjustable controls.",
       "v4l2-ctl-failed": "The driver did not answer the control query."

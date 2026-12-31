@@ -16,15 +16,15 @@ import { RoiFovTab } from './tabs/RoiFovTab.jsx';
 import { api, voiceEventsUrl } from './api/client.js';
 import { dispatchVoiceCommand } from './lib/voiceControl.js';
 
-// label/sub are resolved per-render via i18n (see buildTabs); id/num/badge/Comp
+// label/sub are resolved per-render via i18n. id/num/Comp
 // are language-independent.
 const TAB_DEFS = [
-  { id: 'intrinsics', num: '01', badge: 'ok',   Comp: IntrinsicsTab },
-  { id: 'fisheye',    num: '02', badge: 'warn', Comp: FisheyeTab },
-  { id: 'handeye',    num: '03', badge: 'ok',   Comp: HandEyeTab },
-  { id: 'link',       num: '04', badge: 'ok',   Comp: LinkCalibTab },
-  { id: 'camparams',  num: '05', badge: 'ok',   Comp: CameraParamsTab },
-  { id: 'roifov',     num: '06', badge: 'ok',   Comp: RoiFovTab },
+  { id: 'intrinsics', num: '01', Comp: IntrinsicsTab },
+  { id: 'fisheye',    num: '02', Comp: FisheyeTab },
+  { id: 'handeye',    num: '03', Comp: HandEyeTab },
+  { id: 'link',       num: '04', Comp: LinkCalibTab },
+  { id: 'camparams',  num: '05', Comp: CameraParamsTab },
+  { id: 'roifov',     num: '06', Comp: RoiFovTab },
 ];
 
 export function App() {
@@ -83,7 +83,7 @@ export function App() {
     root.setAttribute('data-theme', tweaks.theme);
     root.style.setProperty('--accent',      `oklch(0.62 0.14 ${tweaks.accentHue})`);
     root.style.setProperty('--accent-2',    `oklch(0.72 0.11 ${tweaks.accentHue})`);
-    root.style.setProperty('--accent-soft', `oklch(0.95 0.03 ${tweaks.accentHue})`);
+    root.style.setProperty('--accent-soft', `oklch(${tweaks.theme === 'dark' ? '0.29 0.07' : '0.95 0.03'} ${tweaks.accentHue})`);
     root.style.setProperty('--accent-line', `oklch(0.55 0.16 ${tweaks.accentHue})`);
     root.style.setProperty('--ui', tweaks.density === 'compact' ? '12px' : '13px');
   }, [tweaks]);

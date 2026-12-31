@@ -1,11 +1,10 @@
-const { spawn } = require('child_process');
-const net = require('net');
-const path = require('path');
-const fs = require('fs');
-const http = require('http');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 
 let proc = null;
-let chosenPort = null;
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -19,98 +18,90 @@ function getFreePort() {
   });
 }
 
-function waitForHealth(port, timeoutMs = 15000) {
-  const start = Date.now();
-  return new Promise((resolve, reject) => {
-    const tick = () => {
-      const req = http.get({ host: '127.0.0.1', port, path: '/health', timeout: 500 }, (res) => {
-        res.resume();
-        if (res.statusCode === 200) return resolve();
-        retry();
+async function waitForHealth(port, signal) {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/health`, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(1000)]),
       });
-      req.on('error', retry);
-    };
-    const retry = () => {
-      if (Date.now() - start > timeoutMs) return reject(new Error('backend did not become healthy'));
-      setTimeout(tick, 250);
-    };
-    tick();
+      if (res.ok && (await res.json()).ok) return;
+    } catch {
+      // The socket only starts listening after the Python imports finish.
+    }
+    await delay(100, undefined, { signal });
+  }
+  throw new Error('Calibration backend did not become ready within 30 seconds.');
+}
+
+function resolveBackendCommand({ isDev, resourcesPath, python, platform = process.platform }) {
+  const cwd = path.join(isDev ? path.resolve(__dirname, '..') : resourcesPath, 'backend');
+  if (python || isDev) {
+    // An explicit interpreter lets the source backend use ROS or vendor SDKs.
+    const windows = platform === 'win32';
+    const venv = path.join(cwd, '.venv', windows ? 'Scripts/python.exe' : 'bin/python');
+    const cmd = python || (fs.existsSync(venv) ? venv : windows ? 'python' : 'python3');
+    return { cmd, args: ['-B', '-X', 'utf8', '-m', 'app.main'], cwd };
+  }
+
+  const binary = platform === 'win32' ? 'calib-backend.exe' : 'calib-backend';
+  return { cmd: path.join(cwd, 'runtime', binary), args: [], cwd };
+}
+
+async function startSidecar({ isDev, datasetRoot }) {
+  const port = await getFreePort();
+  const python = process.env.CALIB_PYTHON;
+  const { cmd, args, cwd } = resolveBackendCommand({ isDev, resourcesPath: process.resourcesPath, python });
+  const env = { ...process.env, CALIB_PORT: String(port), CALIB_HOST: '127.0.0.1' };
+  if (datasetRoot) env.CALIB_DATASET_ROOT ||= datasetRoot;
+  if (!isDev && !python) {
+    delete env.PYTHONPATH;
+    delete env.PYTHONHOME;
+  }
+
+  const child = spawn(cmd, args, { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  proc = child;
+  let diagnostics = '';
+  child.stdout.on('data', (b) => process.stdout.write(`[backend] ${b}`));
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (s) => {
+    diagnostics = (diagnostics + s).slice(-1500);
+    process.stderr.write(`[backend] ${s}`);
   });
-}
-
-function resolveBackendCommand(isDev) {
-  const py = process.env.CALIB_PYTHON || 'python3';
-  if (isDev) {
-    const repo = path.resolve(__dirname, '..');
-    return { cmd: py, args: ['-m', 'app.main'], cwd: path.join(repo, 'backend') };
-  }
-  // Packaged: electron-builder extraResources places backend/app/*.py and
-  // backend/requirements.txt under resources/backend/. We launch the system
-  // Python interpreter against the bundled source so the user's ROS2-sourced
-  // environment (rclpy, cv_bridge, plus the rest of requirements.txt) is
-  // used at runtime — nothing is frozen.
-  const cwd = path.join(process.resourcesPath, 'backend');
-  if (!fs.existsSync(path.join(cwd, 'app', 'main.py'))) {
-    throw new Error(`packaged backend source not found at ${cwd}`);
-  }
-  return { cmd: py, args: ['-m', 'app.main'], cwd };
-}
-
-async function startSidecar({ isDev }) {
-  chosenPort = await getFreePort();
-  const { cmd, args, cwd } = resolveBackendCommand(isDev);
-  const env = { ...process.env, CALIB_PORT: String(chosenPort), CALIB_HOST: '127.0.0.1' };
-
-  proc = spawn(cmd, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
-  // 'error' (spawn failure, e.g. missing interpreter) and an early exit (import
-  // error, port bind failure) both mean health polling can never succeed —
-  // surface them immediately instead of burning the full 15 s timeout. An
-  // unhandled 'error' event would also crash the main process.
   const died = new Promise((_resolve, reject) => {
-    proc.on('error', (err) => {
-      proc = null;
-      reject(new Error(`failed to spawn backend (${cmd}): ${err.message}`));
+    child.once('error', (err) => {
+      if (proc === child) proc = null;
+      reject(new Error(`Failed to start ${cmd}: ${err.message}`));
     });
-    proc.on('exit', (code, sig) => {
-      console.log(`[backend] exited code=${code} sig=${sig}`);
-      proc = null;
-      reject(new Error(`backend exited before becoming healthy (code=${code} sig=${sig})`));
+    child.once('exit', (code, signal) => {
+      if (proc === child) proc = null;
+      reject(new Error(`Backend exited (${signal || code}).\n${diagnostics.trim()}`));
     });
   });
-  died.catch(() => { /* handled via Promise.race below; avoid unhandled rejection */ });
-  proc.stdout.on('data', (b) => process.stdout.write(`[backend] ${b}`));
-  proc.stderr.on('data', (b) => process.stderr.write(`[backend] ${b}`));
 
+  const controller = new AbortController();
   try {
-    await Promise.race([waitForHealth(chosenPort), died]);
+    await Promise.race([waitForHealth(port, controller.signal), died]);
+    return { port };
   } catch (err) {
     await stopSidecar();
     throw err;
+  } finally {
+    controller.abort();
   }
-  return { port: chosenPort };
 }
 
-// Resolves once the backend process is gone: SIGTERM first, SIGKILL after 2 s.
-// Callers (before-quit) must await so the app doesn't exit with the timer
-// pending and orphan the Python process.
 function stopSidecar() {
-  const p = proc;
-  if (!p) return Promise.resolve();
+  const child = proc;
+  if (!child) return Promise.resolve();
   return new Promise((resolve) => {
-    const killTimer = setTimeout(() => {
-      try { p.kill('SIGKILL'); } catch { /* swallow */ }
-    }, 2000);
-    p.once('exit', () => {
+    const killTimer = setTimeout(() => child.kill('SIGKILL'), 2000);
+    child.once('close', () => {
       clearTimeout(killTimer);
-      proc = null;
       resolve();
     });
-    try { p.kill('SIGTERM'); } catch {
-      clearTimeout(killTimer);
-      proc = null;
-      resolve();
-    }
+    child.kill();
   });
 }
 
-module.exports = { startSidecar, stopSidecar };
+module.exports = { resolveBackendCommand, startSidecar, stopSidecar };

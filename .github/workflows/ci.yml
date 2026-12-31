@@ -5,28 +5,73 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  renderer:
-    name: Build renderer
-    runs-on: ubuntu-latest
+  desktop:
+    name: ${{ matrix.platform }}-${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, platform: linux, arch: x64 }
+          - { os: ubuntu-22.04-arm, platform: linux, arch: arm64 }
+          - { os: windows-2025, platform: win, arch: x64 }
+          - { os: macos-15, platform: mac, arch: arm64 }
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
           cache: npm
-
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          architecture: ${{ matrix.arch }}
+          cache: pip
+          cache-dependency-path: |
+            backend/pyproject.toml
+            backend/requirements.txt
       - name: Install dependencies
-        run: npm ci --ignore-scripts
-
-      - name: Unit tests
-        run: npm test
-
-      - name: Build renderer
-        run: npm run build:renderer
+        run: |
+          npm ci
+          python -m pip install -e "./backend[dev]"
+      - name: Test backend
+        working-directory: backend
+        run: |
+          python -m ruff check
+          python -m pytest -q
+      - name: Check renderer and Electron
+        run: |
+          npm run lint
+          npm test
+      - name: Build native desktop package
+        run: npm run build -- --${{ matrix.platform }} --${{ matrix.arch }}
+      - name: Launch the packaged app on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run smoke
+      - name: Launch the packaged app on Windows or macOS
+        if: runner.os != 'Linux'
+        run: npm run smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.platform }}-${{ matrix.arch }}
+          path: |
+            dist/*.AppImage
+            dist/*.exe
+            dist/*.dmg
+          if-no-files-found: error
+          retention-days: 14

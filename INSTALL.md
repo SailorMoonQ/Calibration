@@ -1,78 +1,83 @@
-# Installing Calibration Workbench on a target Linux machine
+# Installing Calibration Workbench
 
-The AppImage bundles the Electron renderer and the Python backend source.
-The backend runs against the **system Python 3** on the target machine
-(no venv, no PyInstaller). You need to install the runtime dependencies
-once, then the AppImage is portable.
+## Choose a native package
 
-## 1. System Python dependencies
+Choose the package for your CPU from a local build or a matching release. The desktop app includes its own backend. Installing Python is only necessary for source development or external SDKs.
 
-The backend imports these on every launch:
+| System | Package | First launch |
+| --- | --- | --- |
+| Windows x64 | `*-windows-x64-setup.exe` or `*-windows-x64-portable.exe` | Run the installer or launch the portable executable directly. The builds are unsigned. |
+| Linux x86-64 | `*-x86_64.AppImage` | Make the file executable and launch it. |
+| Linux ARM64 | `*-arm64.AppImage` | Use the ARM64 file on a 64-bit Linux desktop. |
+| macOS Apple silicon | `*-macOS-arm64.dmg` | Mount the disk image and drag the app to Applications. |
 
-```bash
-sudo apt install -y python3-pip
-pip3 install --user \
-  fastapi>=0.115 \
-  'uvicorn[standard]>=0.32' \
-  pydantic>=2.9 \
-  'numpy>=1.26,<2' \
-  'opencv-python-headless>=4.10' \
-  ruamel.yaml>=0.18 \
-  cryptography>=42 \
-  qrcode>=7.4
+The macOS configuration uses ad hoc signing without Apple notarization. macOS or Windows may flag downloaded builds. Verify the build source before opening the app.
+
+On Linux, from a directory containing the matching AppImage:
+
+```sh
+arch=$(uname -m | sed 's/aarch64/arm64/')
+chmod +x ./Calibration_Workbench-*-"$arch".AppImage
+./Calibration_Workbench-*-"$arch".AppImage
 ```
 
-> **OpenCV — use `opencv-python-headless`, not contrib.** The backend only
-> uses `cv2.aruco` (charuco), which since OpenCV 4.7 lives in the main
-> `objdetect` module — plain opencv already has it. The `-headless` build
-> avoids pulling Qt/xcb that clashes with other GUI apps sharing `~/.local`.
-> `scipy` is **not** a runtime dependency (only the test suite imports it).
+## Camera and data access
 
-**Important — NumPy must be `<2`.** ROS2 Humble's `cv_bridge` is built
-against NumPy 1.x and segfaults when loaded alongside NumPy 2.x. If you
-already have NumPy 2 installed, downgrade with `pip3 install --user 'numpy<2'`.
+- On Windows, enable camera access for desktop apps. On macOS, grant Camera access to Calibration Workbench. Allow microphone access only if you use voice input.
+- On Linux, check read/write access to the relevant `/dev/video*` node. Install `v4l-utils` for driver controls, automatic exposure tuning and advertised resolution lists.
+- After connecting or unplugging a camera, use **Rescan** and confirm the camera selection. Close other apps that hold exclusive access to the device.
+- Choose a writable dataset folder for image capture. Packaged Link recordings default to `Calibration Workbench/dataset` under the user's Documents folder. Source launches use the repository's `dataset/`. Set `CALIB_DATASET_ROOT` to an absolute path to redirect automatic recordings. Explicit save dialogs still use the chosen path.
 
-## 2. ROS2 dependencies (for the ros2 image source)
+## Optional ROS 2 and tracker integrations
 
-To use the **ros2** source toggle in the Fisheye / Pinhole tabs:
+The packaged runtime is isolated. To add hardware SDKs, use a checkout matching the app version, install [backend dependencies](backend/requirements.txt) into a separate environment, and point `CALIB_PYTHON` at that interpreter. The app then runs the Python sources bundled with the package. Unset the variable to return to the bundled runtime.
 
-```bash
-# Install ROS2 Humble per https://docs.ros.org/en/humble/Installation.html
-sudo apt install -y \
-  ros-humble-rclpy \
-  ros-humble-cv-bridge \
-  ros-humble-sensor-msgs
-```
-
-The user's shell must source the ROS2 setup **before launching the
-AppImage**, otherwise `import rclpy` will fail and the picker will show
-the *"rclpy unavailable"* hint:
+For example, on Linux with ROS 2 Humble and its matching Python 3.10, start from the repository root.
 
 ```bash
+sudo apt install python3.10-venv ros-humble-rclpy ros-humble-cv-bridge ros-humble-sensor-msgs
 source /opt/ros/humble/setup.bash
-./Calibration\ Workbench-0.1.0-x86_64.AppImage
+python3.10 -m venv backend/.venv
+source backend/.venv/bin/activate
+python -m pip install -r backend/requirements.txt
+python -c "import rclpy, cv_bridge, sensor_msgs.msg"
+export CALIB_PYTHON="$PWD/backend/.venv/bin/python"
 ```
 
-The USB camera path works regardless of whether ROS2 is sourced.
+Launch the AppImage from the same shell. Select **ros2** and a CompressedImage topic. The requirements keep NumPy below 2 for the Humble `cv_bridge` ABI. Use the version of Python that matches the installed ROS distribution.
 
-## 3. Optional: pose sources
+For a tracker, activate the appropriate environment and install the adapter before launching. Each SDK has its own platform and hardware requirements.
 
-- **SteamVR / Vive trackers**: install SteamVR; the backend reads via
-  `triad-openvr` (install with `pip3 install --user triad-openvr`).
-- **Quest3 (Oculus)**: requires `adb` on the host and the OculusReader
-  APK on the device (see `third_party/oculus_reader/`).
-- **PICO (XRoboToolkit)**: see the detailed steps below — the Python
-  module is built from source, not installed from PyPI.
+### SteamVR / Vive
+
+Install SteamVR and start it. The Triad adapter is a source submodule. From the repository root on Linux or macOS:
+
+```bash
+git submodule update --init third_party/triad_openvr
+python -m pip install -e "./backend[steamvr]"
+export PYTHONPATH="$PWD/third_party/triad_openvr${PYTHONPATH:+:$PYTHONPATH}"
+export CALIB_PYTHON="$PWD/backend/.venv/bin/python"
+python -c "import triad_openvr"
+```
+
+### Quest 3 / 3S
+
+Install `adb` and the OculusReader teleop APK. From the repository root:
+
+```bash
+git submodule update --init third_party/oculus_reader
+python -m pip install -e "./backend[oculus]" ./third_party/oculus_reader
+export CALIB_PYTHON="$PWD/backend/.venv/bin/python"
+```
 
 ### PICO tracker (XRoboToolkit)
 
-PICO has no first-party Python pose SDK, so we use XRoboToolkit.
-`xrobotoolkit_sdk` is **not on PyPI** — build it from source:
+`xrobotoolkit_sdk` is built from the source submodule.
 
 1. **Headset:** install the XRoboToolkit client APK on the PICO
    (`adb install <client>.apk`) and launch it.
 2. **PC Service:** build and run `XRoboToolkit-PC-Service` (the daemon that
-   receives poses from the headset). It is single-instance — start it before
+   receives poses from the headset). Start one instance before
    connecting from the Workbench.
 3. **Python module:** initialize the submodule and build it into the backend's
    Python environment. The pybind module links a native `libPXREARobotSDK.so`
@@ -106,20 +111,4 @@ PICO has no first-party Python pose SDK, so we use XRoboToolkit.
 
 In the app, pick **PICO** as the tracker source (Hand-Eye) or slot backend
 (Link). Devices: `pico_ctrl_l`, `pico_ctrl_r`, `pico_hmd`. No adb-IP field is
-needed — the PC Service owns the headset link.
-
-## 4. Run
-
-Make the AppImage executable and launch it:
-
-```bash
-chmod +x Calibration\ Workbench-0.1.0-x86_64.AppImage
-./Calibration\ Workbench-0.1.0-x86_64.AppImage
-```
-
-If you keep the system Python somewhere unusual, override the
-interpreter via `CALIB_PYTHON`:
-
-```bash
-CALIB_PYTHON=/usr/bin/python3.10 ./Calibration\ Workbench-*.AppImage
-```
+needed. The PC Service owns the headset link.

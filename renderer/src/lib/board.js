@@ -42,3 +42,24 @@ export const DEFAULT_CHESS_BOARD = Object.freeze({
   sq:   DEFAULT_BOARD_SQUARE_M,
   dictionary: DEFAULT_BOARD_DICT,
 });
+
+// Preview, solve, and export must describe the same physical board.
+export function boardPayload(board) {
+  return {
+    type: board.type,
+    cols: board.cols,
+    rows: board.rows,
+    square: board.sq,
+    marker: board.type === 'charuco' ? board.marker ?? DEFAULT_BOARD_MARKER_M : null,
+    dictionary: board.dictionary || DEFAULT_BOARD_DICT,
+  };
+}
+
+// Older files may contain only camera parameters. Preserve the selected target
+// in that case instead of guessing its type from the pattern dimensions.
+export function restoreBoard(saved, current) {
+  if (!saved || !['chess', 'charuco'].includes(saved.type)) return current;
+  if (![saved.cols, saved.rows, saved.square].every(value => Number.isFinite(value) && value > 0)) return current;
+  const { square, ...board } = saved;
+  return { ...board, sq: square };
+}

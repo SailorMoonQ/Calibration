@@ -9,17 +9,27 @@ Conventions:
 from __future__ import annotations
 
 import base64
-import glob
+import hashlib
 import os
+import threading
+from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
 
 from app.models import Board
 
-_IMAGE_EXTS = ("*.png", "*.jpg", "*.jpeg", "*.bmp", "*.tif", "*.tiff")
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
+
+# Only small full-resolution detection results are retained, never image buffers.
+_MAX_DETECTIONS = 256
+_Points = tuple[np.ndarray, np.ndarray]
+_DetectionResult = tuple[_Points | None, tuple[int, int]]
+_detections: OrderedDict[tuple[bytes, str], _DetectionResult] = OrderedDict()
+_cache_lock = threading.Lock()
 
 _ARUCO_DICTS = {
     "DICT_4X4_50":  cv2.aruco.DICT_4X4_50,
@@ -41,21 +51,50 @@ class Detection:
 
 
 def list_dataset(path: str) -> list[str]:
-    if not path or not os.path.isdir(path):
+    if not path:
         return []
-    out: list[str] = []
-    for pat in _IMAGE_EXTS:
-        out.extend(glob.glob(os.path.join(path, pat)))
-        out.extend(glob.glob(os.path.join(path, pat.upper())))
-    return sorted(set(out))
+
+    try:
+        with os.scandir(path) as entries:
+            return sorted(
+                entry.path for entry in entries
+                if not entry.name.startswith(".")
+                and entry.name.lower().endswith(IMAGE_EXTS)
+                and entry.is_file()
+            )
+    except OSError:
+        return []
+
+
+def _read_image_bytes(path: str) -> bytes:
+    # Let Python handle Unicode filenames, including Windows wide paths.
+    try:
+        return Path(path).read_bytes()
+    except OSError as exc:
+        raise FileNotFoundError(f"cannot read image: {path}") from exc
+
+
+def _decode_image(raw: bytes, path: str, flags: int) -> np.ndarray:
+    img = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), flags) if raw else None
+    if img is None:
+        raise FileNotFoundError(f"cannot decode image: {path}")
+    return img
+
+
+def load_image(path: str) -> np.ndarray:
+    return _decode_image(_read_image_bytes(path), path, cv2.IMREAD_COLOR)
 
 
 def load_image_gray(path: str) -> tuple[np.ndarray, tuple[int, int]]:
-    img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
-    if img is None:
-        raise FileNotFoundError(f"cannot read image: {path}")
-    h, w = img.shape[:2]
-    return img, (w, h)
+    img = _decode_image(_read_image_bytes(path), path, cv2.IMREAD_GRAYSCALE)
+    return img, img.shape[1::-1]
+
+
+def save_jpeg(path: str, frame: np.ndarray) -> None:
+    ok, encoded = cv2.imencode(".jpg", frame)
+    if not ok:
+        raise OSError("JPEG encoding failed")
+    Path(path).write_bytes(encoded)
 
 
 def decode_b64_gray(b64: str) -> tuple[np.ndarray, tuple[int, int]]:
@@ -192,17 +231,40 @@ def detect_board_live(gray: np.ndarray, board: Board, *, hi_res: bool = False) -
     return detect_board(gray, board)
 
 
+def detect_file(path: str, board: Board) -> _DetectionResult:
+    """Share full-resolution results across previews and repeated solves."""
+    raw = _read_image_bytes(path)
+    key = (hashlib.sha256(raw).digest(), board.model_dump_json())
+    with _cache_lock:
+        cached = _detections.get(key)
+        if cached is not None:
+            _detections.move_to_end(key)
+            return cached
+
+    gray = _decode_image(raw, path, cv2.IMREAD_GRAYSCALE)
+    points = detect_board(gray, board)
+    if points is not None:
+        for array in points:
+            array.setflags(write=False)
+    result = (points, gray.shape[1::-1])
+
+    with _cache_lock:
+        _detections[key] = result
+        if len(_detections) > _MAX_DETECTIONS:
+            _detections.popitem(last=False)
+    return result
+
+
 def detect_many(paths: Iterable[str], board: Board) -> tuple[list[Detection], list[str]]:
     """Runs detection on every image path. Returns (detections, skipped_paths)."""
     detections: list[Detection] = []
     skipped: list[str] = []
     for p in paths:
         try:
-            gray, size = load_image_gray(p)
+            res, size = detect_file(p, board)
         except FileNotFoundError:
             skipped.append(p)
             continue
-        res = detect_board(gray, board)
         if res is None:
             skipped.append(p)
             continue
