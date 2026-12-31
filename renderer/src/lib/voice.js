@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { promptClip } from './promptClip.js';
 
 // Prompt files ship with the app. Changing the UI language also changes the
 // voice, independently of phone microphone commands.
@@ -7,9 +8,6 @@ const clips = import.meta.glob('../assets/voice/*/*.mp3', {
   eager: true, query: '?url', import: 'default',
 });
 
-const chineseFallback = {
-  pair: 'captured', axis: 'tiltHint', roll: 'tiltHint', frontal: 'tiltHint',
-};
 const events = new Set(['captured', 'pair', 'allCovered', 'solveStart', 'solveOk', 'solveFail']);
 
 export function useVoicePrompts(enabled, setStatus) {
@@ -37,13 +35,11 @@ export function useVoicePrompts(enabled, setStatus) {
   return useCallback((name, minGapMs = 0) => {
     const audio = player.current;
     if (!audio || (!audio.paused && !events.has(name))) return;
-    const key = language === 'zh' ? chineseFallback[name] ?? name : name;
-    const src = clips[`../assets/voice/${language}/${key}.mp3`];
-    // Some English instructions have only a visual translation.
+    const src = promptClip(clips, language, name);
     if (!src) return;
     const now = performance.now();
-    if (now - (lastSpoke.current[key] ?? -Infinity) < minGapMs) return;
-    lastSpoke.current[key] = now;
+    if (now - (lastSpoke.current[src] ?? -Infinity) < minGapMs) return;
+    lastSpoke.current[src] = now;
 
     const play = () => {
       audio.onended = null;
