@@ -9,8 +9,7 @@ Choose the package for your CPU from a local build or a matching release. The de
 | Windows x64 | `*-windows-x64-setup.exe` or `*-windows-x64-portable.exe` | Run the installer or launch the portable executable directly. The builds are unsigned. |
 | Linux x86-64 | `*-x86_64.AppImage` | Make the file executable and launch it. |
 | Linux ARM64 | `*-arm64.AppImage` | Use the ARM64 file on a 64-bit Linux desktop. |
-| macOS Intel | `*-macOS-x64.dmg` | Mount the disk image and drag the app to Applications. |
-| macOS Apple silicon | `*-macOS-arm64.dmg` | Use the native ARM64 build. |
+| macOS Apple silicon | `*-macOS-arm64.dmg` | Mount the disk image and drag the app to Applications. |
 
 The macOS configuration uses ad hoc signing without Apple notarization. macOS or Windows may flag downloaded builds. Verify the build source before opening the app.
 

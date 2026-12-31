@@ -8,7 +8,7 @@ A desktop app for pinhole, fisheye, hand-eye and rigid-link calibration. Capture
 | --- | --- | --- | --- |
 | Windows | x86-64 | Setup or portable EXE | DirectShow |
 | Linux | x86-64, ARM64 | AppImage per architecture | V4L2 |
-| macOS | Intel, Apple silicon | DMG per architecture | AVFoundation |
+| macOS | Apple silicon (ARM64) | DMG | AVFoundation |
 
 Each native build includes Electron, the renderer, fonts and a Python/OpenCV runtime. Ordinary camera and dataset workflows run offline without installing Python or Node.js. Exposure presets, automatic tuning and driver mode enumeration require Linux V4L2 and `v4l2-ctl`. ROS 2 and tracker SDKs use a separate Python environment.
 
@@ -59,7 +59,7 @@ npm run smoke
 
 `npm run smoke` launches the unpacked app with a temporary profile and dataset. It tests startup, native camera discovery, a WebSocket heartbeat, ChArUco detection, Unicode paths, recording, the solver shortcut and navigation. On headless Linux use `xvfb-run -a npm run smoke`. To exercise an AppImage directly, pass its path after `npm run smoke --`.
 
-[CI](.github/workflows/ci.yml) runs the checks on five native runners. The [release workflow](.github/workflows/release.yml) reuses those jobs for version tags and checks that all six installers exist before publishing.
+[CI](.github/workflows/ci.yml) runs the checks on four native runners. The [release workflow](.github/workflows/release.yml) reuses those jobs for version tags and checks that all five installers exist before publishing.
 
 ## Runtime
 

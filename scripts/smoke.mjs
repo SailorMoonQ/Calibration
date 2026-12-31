@@ -8,7 +8,7 @@ import { _electron as electron } from 'playwright-core';
 const suffix = process.arch === 'arm64' ? '-arm64' : '';
 const product = 'Calibration Workbench';
 const executable = {
-  darwin: join('mac' + suffix, product + '.app', 'Contents', 'MacOS', product),
+  darwin: join('mac-arm64', product + '.app', 'Contents', 'MacOS', product),
   linux: join('linux' + suffix + '-unpacked', 'calibration-workbench'),
   win32: join('win-unpacked', product + '.exe'),
 }[process.platform];
