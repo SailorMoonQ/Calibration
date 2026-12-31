@@ -478,7 +478,8 @@ def stream_set_clip(body: dict) -> dict:
         raise HTTPException(status_code=503, detail=str(e)) from e
     try:
         src.set_clip(width, height)
-        src.wait_frame(timeout=2.0)
+        if not src.wait_frame(timeout=2.0):
+            raise HTTPException(status_code=503, detail="no frame after changing clip size")
         return src.info()
     finally:
         source_manager.release(device)
@@ -1821,7 +1822,13 @@ async def stream_ws(
                         roi = gray[ya:yb, xa:xb]
                         sharpness = float(cv2.Laplacian(roi, cv2.CV_64F).var())
                     det_n += 1
-                    det_state = {"corners": corners_arr.tolist(), "ids": None, "sharpness": sharpness, "det_seq": det_n}
+                    det_state = {
+                        "size": (w, h),
+                        "corners": corners_arr.tolist(),
+                        "ids": None,
+                        "sharpness": sharpness,
+                        "det_seq": det_n,
+                    }
                 else:
                     last_centroid = None
                     det_n += 1
@@ -1852,7 +1859,11 @@ async def stream_ws(
                 if not ok:
                     continue
 
-                ds = det_state  # atomic grab of the latest detection
+                ds = det_state
+                # The detector can still be working on a pre-crop frame.
+                if ds.get("size") != (w, h):
+                    ds = {"corners": [], "ids": None, "sharpness": None, "det_seq": ds["det_seq"]}
+
                 meta = {
                     "seq": int(seq), "ts": time.time(),
                     "image_size": [int(w), int(h)],

@@ -15,7 +15,6 @@ import {
   trafficKindForRms, trafficColor,
 } from '../components/panels.jsx';
 import { computeCoverage } from '../lib/coverage.js';
-import { extentFromImageSize } from '../lib/boardMetrics.js';
 import { GUIDED_STEPS, PINHOLE_PROFILE } from '../lib/guidedSequence.js';
 import { makeRectGeometry } from '../lib/smartCapture/geometry.js';
 import { useSmartCapture } from '../lib/smartCapture/useSmartCapture.js';
@@ -115,6 +114,7 @@ export function IntrinsicsTab({ active, tweaks }) {
   const selectedPath = datasetFiles[selectedFrame - 1];
   const canRectifyFrame = !!(calibrated && selectedPath);
   const showLive = liveDevice && (viewMode === 'live' || datasetFiles.length === 0);
+  const guidingLive = showLive && liveDetect && (!calibrated || view === 'raw' || view === 'split');
 
   useEffect(() => {
     if (!datasetPath) return;
@@ -276,13 +276,10 @@ export function IntrinsicsTab({ active, tweaks }) {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // The region the capture grid is laid over: the whole frame. A pinhole lens has
-  // no image circle to detect, so this comes straight from the stream/solve size.
-  const imgW = result?.image_size?.[0] ?? (streamInfo?.open ? streamInfo.width : null);
-  const imgH = result?.image_size?.[1] ?? (streamInfo?.open ? streamInfo.height : null);
-  const imgSizeForCov = imgW && imgH ? [imgW, imgH] : null;
-  const geometry = useMemo(() => makeRectGeometry(imgSizeForCov), [imgW, imgH]);
-  const guidedExtent = useMemo(() => extentFromImageSize(imgSizeForCov), [imgW, imgH]);
+  // A clip or resolution change can precede the next stream-info poll.
+  // Measure the target and bin its corners in the detector's coordinates.
+  const [frameSize, setFrameSize] = useState(null);
+  const geometry = useMemo(() => makeRectGeometry(frameSize), [frameSize]);
 
   // `guidance` reaches the state machine one render late (it only drives the
   // spoken direction, never a capture decision) — this ref breaks the cycle
@@ -324,13 +321,23 @@ export function IntrinsicsTab({ active, tweaks }) {
     say, t, setStatus,
   });
 
+  const onDetection = meta => {
+    const [width, height] = meta.image_size ?? [];
+    if (!width || !height) return;
+    if (width !== frameSize?.[0] || height !== frameSize?.[1]) {
+      setFrameSize([width, height]);
+      return;
+    }
+    capture.onMeta(meta);
+  };
+
   // Coverage. Two sources, picked by phase:
   //   • after a solve → bin the per-frame residuals into the grid, which also
   //     yields per-cell quality (mean reprojection error) for colouring.
   //   • during capture → the live capture tally, so the grid fills in real time as
   //     the user snaps. `guidance` flags the emptiest cell.
   const coverage = useMemo(() => {
-    if (result?.per_frame_residuals?.length) {
+    if (!guidingLive && result?.per_frame_residuals?.length) {
       return { ...computeCoverage(result.per_frame_residuals, result.image_size), guidance: null };
     }
     const cells = capture.counts.map(c => c > 0);
@@ -341,7 +348,7 @@ export function IntrinsicsTab({ active, tweaks }) {
       guidance: geometry.pickGuidance(capture.counts),
       filled, total, percent: Math.round((filled / total) * 100),
     };
-  }, [result, capture.counts, geometry]);
+  }, [result, capture.counts, geometry, guidingLive]);
 
   useEffect(() => { guidanceRef.current = coverage.guidance; }, [coverage.guidance]);
 
@@ -491,14 +498,14 @@ export function IntrinsicsTab({ active, tweaks }) {
         liveDetect
           ? <LiveDetectedFrame device={liveDevice} board={board}
                 showCorners={showBoard} showOrigin={showOrigin}
-                onMeta={capture.onMeta}
+                onMeta={onDetection}
                 coverageCells={coverage.cells}
                 coverageCounts={coverage.counts}
                 gridGuidance={coverage.guidance}
                 gridTarget={TARGET_PER_CELL}
                 showCoverageGrid={!guidedMode}
-                guided={guidedOverlay}
-                guidedExtent={guidedExtent}
+                guided={geometry.extent ? guidedOverlay : null}
+                guidedExtent={geometry.extent}
                 showFootprint={showFootprint}
                 footprintResetKey={capture.sessionEpoch}
                 mirror={mirror}/>
@@ -655,7 +662,7 @@ export function IntrinsicsTab({ active, tweaks }) {
         </div>
         <FrameStrip frames={frames} selected={selectedFrame} onSelect={(id) => { setSelected(id); setViewMode('frame'); }} coverage={coverage.percent}
           errUnit=" px" errHint={t('intrinsics.perFrameErrHint')}/>
-        {showLive && liveDetect && (!calibrated || view === 'raw' || view === 'split') && (
+        {guidingLive && (
           <PinholeGuide capture={capture} guided={guidedMode} auto={autoCapture}
             dataset={datasetPath} mirror={mirror} target={TARGET_PER_CELL}/>
         )}

@@ -17,6 +17,22 @@ from app.main import app
 from app.sources import manager, opencv
 
 
+def test_clip_change_waits_for_a_frame_in_the_new_coordinate_system() -> None:
+    src = opencv.CameraSource("test-video")
+    src._latest = np.zeros((720, 720, 3), dtype=np.uint8)
+
+    src.set_clip(0, 0)
+
+    assert not src.wait_frame(timeout=0)
+    assert src.read() is None
+
+    src._latest = np.zeros((640, 960, 3), dtype=np.uint8)
+    src.set_clip(720, 720)
+
+    assert not src.wait_frame(timeout=0)
+    assert src.read() is None
+
+
 def test_linux_device_order(monkeypatch: pytest.MonkeyPatch) -> None:
     nodes = ["/dev/video10", "/dev/video2", "/dev/video0", "/dev/video-aux"]
     monkeypatch.setattr(opencv, "_NATIVE_API", None)

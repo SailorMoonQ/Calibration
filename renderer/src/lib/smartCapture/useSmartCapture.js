@@ -64,7 +64,6 @@ export function useSmartCapture({
   const rateRef = useRef(autoRate);
   const doSnapRef = useRef(doSnap);
   const onCapturedRef = useRef(onCaptured);
-  useEffect(() => { geomRef.current = geometry; }, [geometry]);
   useEffect(() => { boardRef.current = board; }, [board]);
   useEffect(() => { modeRef.current = mode; }, [mode]);
   useEffect(() => { mirrorRef.current = mirror; }, [mirror]);
@@ -99,6 +98,16 @@ export function useSmartCapture({
   // Per-cell list of captured board tilts (deg) — drives orientation diversity:
   // a 2nd/3rd capture in a cell only counts if its tilt is fresh.
   const cellTiltsRef = useRef(Array.from({ length: geometry.totalCells }, () => []));
+
+  useEffect(() => {
+    if (geometry.kind === 'rect' && geomRef.current !== geometry) {
+      prevCornersRef.current = null;
+      latestMetaRef.current = null;
+      dwellStartRef.current = 0;
+      maxSharpRef.current = 0;
+    }
+    geomRef.current = geometry;
+  }, [geometry]);
 
   // Guided-sequence progress. guidedStepRef indexes GUIDED_STEPS; guidedShotsRef
   // is how many of this step's shots are banked (0..shots); guidedSigRef is the
