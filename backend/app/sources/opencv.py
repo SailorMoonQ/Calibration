@@ -131,6 +131,8 @@ class CameraSource:
         self._stop = threading.Event()
         self._refs = 0
         self._lock = threading.Lock()
+        # stop() joins the grabber while holding _lock. Publish frames separately.
+        self._frame_lock = threading.Lock()
         self._ticks: deque[float] = deque(maxlen=90)  # ~3s window at 30fps
         self._target_size: tuple[int, int] | None = None
         # Per-source post-grab clip; None disables. Default keeps the historical
@@ -368,18 +370,19 @@ class CameraSource:
         while not self._stop.is_set():
             ok, frame = self.cap.read()
             if ok:
-                if frame is not None:
-                    h0, w0 = frame.shape[:2]
-                    frame = self._maybe_clip(frame)
-                    frame = self._maybe_roi(frame)
-                    if not logged_clip and (w0, h0) != frame.shape[1::-1]:
-                        log.info("%s: clipping %dx%d → %dx%d", self.device, w0, h0, frame.shape[1], frame.shape[0])
-                        logged_clip = True
-                now = time.time()
-                self._latest = frame
-                self._latest_ts = now
-                self._latest_seq += 1
-                self._ticks.append(now)
+                with self._frame_lock:
+                    if frame is not None:
+                        h0, w0 = frame.shape[:2]
+                        frame = self._maybe_clip(frame)
+                        frame = self._maybe_roi(frame)
+                        if not logged_clip and (w0, h0) != frame.shape[1::-1]:
+                            log.info("%s: clipping %dx%d → %dx%d", self.device, w0, h0, frame.shape[1], frame.shape[0])
+                            logged_clip = True
+                    now = time.time()
+                    self._latest = frame
+                    self._latest_ts = now
+                    self._latest_seq += 1
+                    self._ticks.append(now)
                 misses = 0
             else:
                 misses += 1
@@ -389,20 +392,21 @@ class CameraSource:
                 time.sleep(0.02)
 
     def set_clip(self, width: int | None, height: int | None) -> None:
-        """Update the post-grab clip target. Pass (0, 0) or (None, None) to disable.
-        No camera restart — clipping happens after every cap.read(), so the next
-        frame already reflects the change. Reset _ticks so the measured fps doesn't
-        carry stale samples across the change in pipeline cost."""
-        if not width or not height or width <= 0 or height <= 0:
-            with self._lock:
-                self._clip_target = None
-                self._ticks.clear()
-            log.info("disabled clip on %s", self.device)
-            return
-        with self._lock:
-            self._clip_target = (int(width), int(height))
+        """Set the post-grab clip size, or disable clipping with (0, 0)."""
+        target = None
+        if width and height and width > 0 and height > 0:
+            target = (int(width), int(height))
+
+        # A pending crop cannot publish an old-size frame after wait_frame()
+        # starts waiting for the new size. No camera restart is needed.
+        with self._lock, self._frame_lock:
+            if target == self._clip_target:
+                return
+            self._clip_target = target
+            self._latest = None
             self._ticks.clear()
-        log.info("clip on %s set to %dx%d", self.device, int(width), int(height))
+
+        log.info("clip on %s set to %s", self.device, target)
 
     def stop(self) -> None:
         with self._lock:

@@ -1,49 +1,61 @@
-// Voice I/O for the calibration capture loop — Chinese only, entirely optional,
-// gated by the ⚙ settings:
-//   • Voice PROMPTS  — pre-synthesised (Microsoft Edge neural TTS) spoken cues
-//     played at capture/solve moments and as directional guidance ("向左一点").
-//     Bundled as static audio, so they work offline once installed.
-//   • Voice COMMANDS — hands-free control via the browser SpeechRecognition API
-//     (Chromium's built-in engine; needs network). Recognises a few keywords.
-//
-// Neither path touches the calibration solver.
+import { useCallback, useEffect, useRef } from 'react';
+import { useTranslation } from 'react-i18next';
+import { promptClip } from './promptClip.js';
 
-import captured from '../assets/voice/zh/captured.mp3';
-import allCovered from '../assets/voice/zh/allCovered.mp3';
-import solveStart from '../assets/voice/zh/solveStart.mp3';
-import solveOk from '../assets/voice/zh/solveOk.mp3';
-import solveFail from '../assets/voice/zh/solveFail.mp3';
-import tiltHint from '../assets/voice/zh/tiltHint.mp3';
-import listening from '../assets/voice/zh/listening.mp3';
-import moveLeft from '../assets/voice/zh/moveLeft.mp3';
-import moveRight from '../assets/voice/zh/moveRight.mp3';
-import moveUp from '../assets/voice/zh/moveUp.mp3';
-import moveDown from '../assets/voice/zh/moveDown.mp3';
-import moveOut from '../assets/voice/zh/moveOut.mp3';
-import onTarget from '../assets/voice/zh/onTarget.mp3';
+// Prompt files ship with the app. Changing the UI language also changes the
+// voice, independently of phone microphone commands.
+const clips = import.meta.glob('../assets/voice/*/*.mp3', {
+  eager: true, query: '?url', import: 'default',
+});
 
-const CLIPS = {
-  captured, allCovered, solveStart, solveOk, solveFail, tiltHint, listening,
-  moveLeft, moveRight, moveUp, moveDown, moveOut, onTarget,
-};
+const events = new Set(['captured', 'pair', 'allCovered', 'solveStart', 'solveOk', 'solveFail']);
 
-// One shared <audio> element; prompts are short and shouldn't overlap, so a new
-// prompt cuts off the previous one rather than stacking. Rate-limiting is the
-// caller's job. Returns a Promise that rejects if playback is blocked (autoplay
-// policy, missing output device, …) so the caller can surface the failure instead
-// of it vanishing silently — historically the silent .catch() here is exactly why
-// "no sound" was impossible to diagnose.
-let audioEl = null;
-export function speak(name) {
-  const src = CLIPS[name];
-  if (!src) return Promise.reject(new Error(`unknown clip: ${name}`));
-  try {
-    if (!audioEl) audioEl = new Audio();
-    audioEl.src = src;
-    audioEl.currentTime = 0;
-    const p = audioEl.play();
-    return (p && p.then) ? p : Promise.resolve();
-  } catch (e) { return Promise.reject(e); }
+export function useVoicePrompts(enabled, setStatus) {
+  const { t, i18n } = useTranslation();
+  const language = i18n.resolvedLanguage;
+  const player = useRef(null);
+  const lastSpoke = useRef({});
+  const lastError = useRef('');
+  const report = useRef(setStatus);
+  useEffect(() => { report.current = setStatus; }, [setStatus]);
+
+  useEffect(() => {
+    if (!enabled) return;
+    const audio = new Audio();
+    player.current = audio;
+    lastSpoke.current = {};
+    lastError.current = '';
+    return () => {
+      audio.onended = null;
+      audio.pause();
+      player.current = null;
+    };
+  }, [enabled, language]);
+
+  return useCallback((name, minGapMs = 0) => {
+    const audio = player.current;
+    if (!audio || (!audio.paused && !events.has(name))) return;
+    const src = promptClip(clips, language, name);
+    if (!src) return;
+    const now = performance.now();
+    if (now - (lastSpoke.current[src] ?? -Infinity) < minGapMs) return;
+    lastSpoke.current[src] = now;
+
+    const play = () => {
+      audio.onended = null;
+      audio.src = src;
+      audio.play().catch(error => {
+        if (error.name === 'AbortError' || player.current !== audio) return;
+        const message = error.message || error.name;
+        if (message === lastError.current) return;
+        lastError.current = message;
+        report.current(t('intrinsics.voicePlayFailed', { name, error: message }), true);
+      });
+    };
+    // Finish the active phrase. Only the latest completion event is relevant.
+    if (audio.paused) play();
+    else audio.onended = play;
+  }, [language, t]);
 }
 
 // Keyword → action map (Chinese). Matched as substrings against the transcript

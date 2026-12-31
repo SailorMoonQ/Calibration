@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   GUIDED_STEPS, GUIDED_TOTAL_SHOTS,
   FISHEYE_PROFILE, PINHOLE_PROFILE,
-  regionTarget, regionOk, poseOk, differsEnough, shotSignature, targetHalfSize,
+  regionTarget, regionOk, poseOk, poseCue, differsEnough, shotSignature, targetHalfSize,
 } from './guidedSequence.js';
 
 const CIRCLE = { cx: 500, cy: 400, rx: 300, ry: 300 };   // fisheye-shaped extent
@@ -120,4 +120,18 @@ test('targetHalfSize keeps the board aspect and shrinks for edges/far', () => {
 test('targetHalfSize normalises against the SHORT axis on a rect extent', () => {
   const t = targetHalfSize({ region: 'center', group: 'frontal', pose: 'frontal' }, RECT, 9, 6);
   assert.ok(Math.abs(t.halfW - 0.42 * 360) < 1e-9);   // min(640, 360)
+});
+
+test('voice cues describe the missing pose and correct distance in both lens profiles', () => {
+  for (const profile of [PINHOLE_PROFILE, FISHEYE_PROFILE]) {
+    const cue = (id, scale) => poseCue(GUIDED_STEPS.find(step => step.id === id), { scale }, profile);
+    assert.equal(cue('f_center'), 'frontal');
+    assert.equal(cue('t_fwd'), 'tiltHint');
+    assert.equal(cue('r_roll'), 'roll');
+    assert.equal(cue('d_far', 1), 'far');
+    assert.equal(cue('d_near', 0), 'near');
+    assert.equal(cue('d_mid', profile.SCALE_FAR), 'near');
+    assert.equal(cue('d_mid', profile.SCALE_NEAR), 'far');
+    assert.equal(cue('d_mid', null), 'board');
+  }
 });

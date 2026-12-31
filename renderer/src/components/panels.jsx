@@ -306,7 +306,7 @@ export function CaptureControls({
   autoRate, onAutoRate,
   onSnap, onDrop,
   coverage, coverageCells, coverageCounts = null, coverageMeanErr = null,
-  coverageMask = null, coverageGuidance = null, okBelow, warnBelow,
+  coverageMask = null, coverageGuidance = null, okBelow, warnBelow, guided = false,
   polar = null,   // when provided, render the fisheye dartboard instead of the cartesian grid
 }) {
   const { t } = useTranslation();
@@ -346,7 +346,7 @@ export function CaptureControls({
           <div style={{ fontSize: 10.5, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{t('panels.coverage')}</div>
           <div style={{ fontFamily: 'JetBrains Mono', fontSize: 16, fontWeight: 500, color: 'var(--text)' }}>{coverage}%</div>
           <div style={{ fontSize: 10.5, color: 'var(--text-3)' }}>
-            {(polar && polar.guidance != null) || coverageGuidance != null
+            {guided ? t('guide.follow') : (polar && polar.guidance != null) || coverageGuidance != null
               ? t('panels.captureGuide')
               : <>{t('panels.captureMoreLine1')}<br/>{t('panels.captureMoreLine2')}</>}
           </div>

@@ -8,7 +8,7 @@ export const TWEAKS_DEFAULTS = {
   density: 'comfortable',
   accentHue: 295,
   voiceCommands: false,   // phone microphone over LAN
-  voicePrompts: false,    // spoken cues (Edge-TTS clips, zh)
+  voicePrompts: false,    // offline cues in the UI language
 };
 
 export function TweaksPanel({ visible, tweaks, setTweaks, onClose }) {

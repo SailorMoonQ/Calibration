@@ -2,7 +2,7 @@ import { basename } from '../paths.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { analyzeBoard, boardTiltDeg } from '../boardMetrics.js';
 import {
-  GUIDED_STEPS, regionTarget, regionOk, poseOk, differsEnough, shotSignature,
+  GUIDED_STEPS, regionTarget, regionOk, poseOk, poseCue, differsEnough, shotSignature,
 } from '../guidedSequence.js';
 
 // A snapped board only counts as covering a cell when at least this many of its
@@ -64,7 +64,6 @@ export function useSmartCapture({
   const rateRef = useRef(autoRate);
   const doSnapRef = useRef(doSnap);
   const onCapturedRef = useRef(onCaptured);
-  useEffect(() => { geomRef.current = geometry; }, [geometry]);
   useEffect(() => { boardRef.current = board; }, [board]);
   useEffect(() => { modeRef.current = mode; }, [mode]);
   useEffect(() => { mirrorRef.current = mirror; }, [mirror]);
@@ -92,12 +91,23 @@ export function useSmartCapture({
   const lastAutoSnapRef = useRef(0);
   const snapInFlightRef = useRef(false);  // blocks both auto and manual snaps
   const prevCornersRef = useRef(null);    // last frame's corners (for motion)
+  const missingSince = useRef(null);
   const lastDetSeqRef = useRef(-1);       // last processed detection seq (skip repaints)
   const dwellStartRef = useRef(0);        // when the current good pose began
   const maxSharpRef = useRef(0);          // session-best sharpness (adaptive blur gate)
   // Per-cell list of captured board tilts (deg) — drives orientation diversity:
   // a 2nd/3rd capture in a cell only counts if its tilt is fresh.
   const cellTiltsRef = useRef(Array.from({ length: geometry.totalCells }, () => []));
+
+  useEffect(() => {
+    if (geometry.kind === 'rect' && geomRef.current !== geometry) {
+      prevCornersRef.current = null;
+      latestMetaRef.current = null;
+      dwellStartRef.current = 0;
+      maxSharpRef.current = 0;
+    }
+    geomRef.current = geometry;
+  }, [geometry]);
 
   // Guided-sequence progress. guidedStepRef indexes GUIDED_STEPS; guidedShotsRef
   // is how many of this step's shots are banked (0..shots); guidedSigRef is the
@@ -145,6 +155,11 @@ export function useSmartCapture({
   useEffect(() => { resetSession(); }, [datasetPath, resetSession]);
   // Switching capture mode restarts the checklist.
   useEffect(() => { resetGuided(); }, [mode, resetGuided]);
+  useEffect(() => {
+    missingSince.current = null;
+    dwellStartRef.current = 0;
+    prevCornersRef.current = null;
+  }, [mode, enabled, liveDevice, datasetPath]);
 
   // Serialise every capture — auto and manual alike — through one lock, so a
   // space-bar snap can never interleave with an auto-snap mid-flight.
@@ -318,9 +333,13 @@ export function useSmartCapture({
     // No full board in view → nothing to do; reset the dwell.
     if (!corners || corners.length < 4 || !size) {
       prevCornersRef.current = null; dwellStartRef.current = 0;
+      missingSince.current ??= now;
+      if (now - missingSince.current > 900) sayRef.current?.('board', 8000);
       setAutoHud({ reason: 'noBoard', dwell: 0 });
       return;
     }
+
+    missingSince.current = null;
 
     // 1) Motion: mean per-corner displacement vs the previous frame.
     const prev = prevCornersRef.current;
@@ -374,9 +393,14 @@ export function useSmartCapture({
 
       // Voice steering: position first, then pose.
       if (!rOk) {
-        steer(m.centroid?.x, m.centroid?.y, regionTarget(step.region, extent), step.id);
+        if (step.region === 'center') sayRef.current?.('center', 4000);
+        else steer(m.centroid?.x, m.centroid?.y, regionTarget(step.region, extent), step.id);
       } else if (!pOk) {
-        sayRef.current?.('tiltHint', 4000);
+        sayRef.current?.(poseCue(step, m, profileRef.current), 4000);
+      } else if (needVary) {
+        sayRef.current?.('vary', 4500);
+      } else if (!sharpOk) {
+        sayRef.current?.('hold', 4500);
       }
 
       const label = t('guided.progress', {
@@ -474,6 +498,7 @@ export function useSmartCapture({
     const ready = novel && sharpOk && still && debounced;
     if (!ready || snapInFlightRef.current) {
       if (reason !== 'capturing') dwellStartRef.current = 0;
+      if (reason === 'blurry') sayRef.current?.('hold', 4500);
       if (reason === 'tilt') sayRef.current?.('tiltHint', 4000);
       setAutoHud({ reason, dwell: 0, tilt });
       return;

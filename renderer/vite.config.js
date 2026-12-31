@@ -14,6 +14,8 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    // The renderer CSP allows media from self, including very short cues.
+    assetsInlineLimit: file => file.endsWith('.mp3') ? false : undefined,
     target: 'chrome130',
   },
   resolve: {
