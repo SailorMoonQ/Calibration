@@ -14,6 +14,16 @@ Each native build includes Electron, the renderer, fonts and a Python/OpenCV run
 
 See [installation and optional hardware](INSTALL.md) for permissions, save locations, signing status and SDK setup.
 
+## Live capture guides
+
+Enable **Settings > Voice > spoken prompts** for offline guidance in the interface language. The 24 English cues were generated with OpenAI Sound and edited for short, independent playback. Chinese uses the existing Mandarin clips, with visual instructions for additional steps. Phone voice control is separate.
+
+- **Pinhole** uses an 8 × 5 grid. Select **coverage sweep** for a suggested row and column or **guided steps** to follow 17 poses with two distinct shots per step. At least three detected corners are needed for a region to count.
+- **Fish-eye** uses a 17-region polar dial. The same guided steps use lens-specific distance and angle thresholds. For either lens, choose a camera and dataset folder, then turn on **auto-capture** for hands-free steering and capture.
+- **Hand-Eye** offers **pose guide** in live view. Choose a folder and connect a live tracker. Keep the board fixed for eye-in-hand or the camera fixed for eye-to-hand. The first saved pair sets the reference. Green marks show sampled rotation directions and amber suggests a missing axis. The guide is passive and never commands motion.
+
+In pose guide, auto-capture requires a detectable board, a tracker reading within 200 ms, a 500 ms steady hold and at least 12° separation from each saved rotation. Coverage reflects pairs saved in this session. Check the solve residuals to assess accuracy. Use **free capture** for image-only sessions or existing pose files.
+
 ## Development
 
 Use Node.js 24 and CPython 3.12 with the same architecture as the target. Run these commands at the repository root. Python 3.10 and 3.11 are also supported for source development.

@@ -19,7 +19,9 @@ import { makeT, applyT, composeT } from '../lib/math3d.js';
 import { boardPayload, restoreBoard, DEFAULT_BOARD } from '../lib/board.js';
 import { computeCoverage, cellIndexFor } from '../lib/coverage.js';
 import { api, pickFolder, pickSaveFile, pickOpenFile, openPath, posesWsUrl } from '../api/client.js';
-import { speak } from '../lib/voice.js';
+import { HandEyeGuide } from '../components/CaptureGuide.jsx';
+import { guideFrame, poseProblem } from '../lib/handEyeGuide.js';
+import { useVoicePrompts } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
 
 const UNDO_LIMIT = 20;
@@ -78,25 +80,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
   const [statusErr, setStatusErr] = useState(false);
   const setStatus = (msg, isErr = false) => { setStatusMsg(msg); setStatusErr(isErr); };
 
-  // Spoken cues (Edge-TTS clips, Chinese), reused from the fisheye capture loop.
-  // Gated by the ⚙ settings; failures surface in the status bar de-duped so a
-  // persistent autoplay block doesn't overwrite it on every cue.
-  const voicePrompts = !!tweaks?.voicePrompts;
-  const lastSpokeRef = useRef({});
-  const voiceErrRef = useRef('');
-  const say = useCallback((name, minGapMs = 0) => {
-    if (!voicePrompts) return;
-    const now = Date.now();
-    if (minGapMs && now - (lastSpokeRef.current[name] || 0) < minGapMs) return;
-    lastSpokeRef.current[name] = now;
-    speak(name).catch((e) => {
-      if (e?.name === 'AbortError') return;  // a newer cue cut this one off — expected
-      const msg = e?.message || e?.name || 'play blocked';
-      if (msg === voiceErrRef.current) return;
-      voiceErrRef.current = msg;
-      setStatus(t('fisheye.voicePlayFailed', { name, error: msg }), true);
-    });
-  }, [voicePrompts, t]);
+  const say = useVoicePrompts(tweaks?.voicePrompts, setStatus);
 
   // Live tracker stream (used to attach pose to each captured image).
   const [connected, setConnected] = useState(false);
@@ -107,13 +91,13 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
   const latestPoseRef = useRef(null);  // {ts, T, device}
   const poseTickWindowRef = useRef([]); // last ~1s of wall_ts for fps calc
 
-  const trackerDeviceKey = () => {
+  const deviceKey = useMemo(() => {
     if (trackerSource === 'arx')     return arxDevice || 'arx_ee_r';
     if (trackerSource === 'oculus')  return oculusDevice || (kind === 'ctrl' ? 'controller_R' : 'hmd');
     if (trackerSource === 'pico')    return picoDevice || (kind === 'ctrl' ? 'pico_ctrl_r' : 'pico_hmd');
     if (trackerSource === 'steamvr') return steamvrSerial || (kind === 'ctrl' ? 'controller_R' : 'tracker_0');
     return null;
-  };
+  }, [trackerSource, oculusDevice, picoDevice, arxDevice, steamvrSerial, kind]);
 
   const onConnectTracker = useCallback(async () => {
     if (wsRef.current) return;
@@ -121,7 +105,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
       setStatus(t('handeye.notSupportedLive', { source: trackerSource }));
       return;
     }
-    const device = trackerDeviceKey();
+    const device = deviceKey;
     if (!device) { setStatus(t('handeye.pickTrackerDevice')); return; }
     setStatus(t('handeye.connectingTracker'));
     try {
@@ -133,6 +117,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
       wsRef.current = ws;
       ws.onopen = () => { setConnected(true); setStatus(t('handeye.wsOpen', { source: trackerSource })); };
       ws.onclose = () => {
+        if (wsRef.current !== ws) return;
         setConnected(false);
         wsRef.current = null;
         latestPoseRef.current = null;
@@ -142,6 +127,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
       };
       ws.onerror = () => setStatus(t('handeye.wsError'));
       ws.onmessage = (ev) => {
+        if (wsRef.current !== ws) return;
         let m; try { m = JSON.parse(ev.data); } catch { return; }
         if (m.type === 'error') { setStatus(t('handeye.sourceError', { source: m.source, message: m.message })); return; }
         if (m.type !== 'sample' || !m.poses) return;
@@ -155,7 +141,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
         while (win.length && win[0] < cutoff) win.shift();
       };
     } catch (e) { setStatus(t('handeye.connectFailed', { error: e.message })); }
-  }, [trackerSource, oculusDevice, picoDevice, arxDevice, steamvrSerial, kind]);
+  }, [trackerSource, deviceKey, t]);
 
   const onDisconnectTracker = useCallback(() => {
     const ws = wsRef.current;
@@ -181,7 +167,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     }, 500);
     const fast = setInterval(() => {
       const lp = latestPoseRef.current;
-      setLivePoseT(lp ? lp.T : null);
+      setLivePoseT(poseProblem(lp, Date.now()) ? null : lp.T);
     }, 100);
     return () => { clearInterval(slow); clearInterval(fast); };
   }, [connected]);
@@ -189,9 +175,10 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
   // Always disconnect on unmount.
   useEffect(() => () => onDisconnectTracker(), [onDisconnectTracker]);
 
+  const [captureMode, setCaptureMode] = useState('free');
+  const guided = captureMode === 'pose';
   const [autoCapture, setAutoCapture] = useState(false);
   const [autoCaptureRate, setAutoCaptureRate] = useState(0.5);  // seconds between snaps
-  const [recordedCount, setRecordedCount] = useState(0);
 
   // Hold the latest onSnap/onDrop/onUndo in refs so the keyboard handler always
   // calls the up-to-date closure without resubscribing on every state tick.
@@ -222,7 +209,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
       if (!acceptVoiceCommand('snap')) return;
       onSnapRef.current?.();
     },
-  }), [acceptVoiceCommand, t]);
+  }), [acceptVoiceCommand]);
 
   useVoiceCommands(active === 'handeye' && !!tweaks?.voiceCommands, voiceHandlers);
 
@@ -244,15 +231,8 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     return r.files;
   };
 
-  // Coverage tracking. snappedCellsRef holds the grid cells that already
-  // contributed a frame this session — auto-capture skips frames whose
-  // board centre lands in a claimed cell so the user spreads the rig
-  // around the FOV instead of dwelling on one spot. Reset whenever the
-  // dataset folder changes (each session starts fresh).
-  const snappedCellsRef = useRef(new Set());
   const lastAutoSnapRef = useRef(0);
-  const autoSnapInFlightRef = useRef(false);
-  useEffect(() => { snappedCellsRef.current = new Set(); }, [datasetPath]);
+  const snapInFlightRef = useRef(false);
 
   const errByPath = useMemo(() => {
     if (!result?.ok) return null;
@@ -269,14 +249,49 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     return { id: i + 1, err: e == null ? null : e, tx: 0, ty: 0, rot: 0 };
   }), [datasetFiles, errByPath]);
   const [selected, setSelected] = useState(1);
+  const selectedPath = datasetFiles[selected - 1];
 
   const cam = useCameraSource({
     pollEnabled: viewMode === 'live' || datasetFiles.length === 0,
   });
   const { liveDevice } = cam;
+  const [saved, setSaved] = useState(null);
+  const [guide, setGuide] = useState(null);
+  const guideRef = useRef(null);
+  const lastDetection = useRef(null);
+  const setup = useMemo(() => ({
+    liveDevice, trackerSource, deviceKey, kind, solvePattern, board,
+  }), [liveDevice, trackerSource, deviceKey, kind, solvePattern, board]);
+  const session = useMemo(() => ({ datasetPath, setup }), [datasetPath, setup]);
+  const currentSession = useRef(session);
+  useEffect(() => {
+    currentSession.current = session;
+    undoStackRef.current = [];
+  }, [session]);
+
+  // Keep dropped records for undo. Only successfully saved images still
+  // present in this session contribute to directions or grid coverage.
+  const activeRecords = saved?.setup === setup && saved.dir === datasetPath ? saved : null;
+  const recordedCount = activeRecords?.count ?? 0;
+  const { poses, cells } = useMemo(() => {
+    const files = new Set(datasetFiles.map(basename));
+    const present = (activeRecords?.frames ?? []).filter(frame => files.has(frame.name));
+    return {
+      poses: present.filter(frame => frame.T).map(frame => frame.T),
+      cells: new Set(present.map(frame => frame.cell).filter(cell => cell != null)),
+    };
+  }, [activeRecords, datasetFiles]);
+
+  const stream = useMemo(() => ({
+    session, connected, viewMode, guided, autoCapture, poses,
+  }), [session, connected, viewMode, guided, autoCapture, poses]);
+  useEffect(() => {
+    guideRef.current = null;
+    lastDetection.current = null;
+  }, [stream]);
 
   useEffect(() => {
-    if (!datasetPath) { setDatasetFiles([]); return; }
+    if (!datasetPath) return;
     let cancelled = false;
     api.listDataset(datasetPath).then(r => {
       if (cancelled) return;
@@ -285,11 +300,11 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
       setStatus(t('common.images', { count: r.count }));
     }).catch(e => !cancelled && setStatus(t('common.listingFailed', { error: e.message })));
     return () => { cancelled = true; };
-  }, [datasetPath]);
+  }, [datasetPath, t]);
 
   const onPickDataset = async () => {
     const p = await pickFolder(datasetPath || undefined);
-    if (p) setDatasetPath(p);
+    if (p && p !== datasetPath) { setDatasetFiles([]); setDatasetPath(p); }
   };
 
   const onPickPoses = async () => {
@@ -320,7 +335,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     } catch (e) { setStatus(t('handeye.intrinsicsLoadFailed', { error: e.message })); }
   };
 
-  const onSnap = async () => {
+  const captureFrame = async cell => {
     let dir = datasetPath;
     if (!dir) {
       const picked = await pickFolder();
@@ -332,18 +347,14 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     // Read pose snapshot BEFORE the snap so time skew is bounded by image-write
     // latency, not the snap RPC round trip. lp may be null (image-only snap).
     const lp = connected ? latestPoseRef.current : null;
-    if (connected) {
-      if (!lp) { setStatus(t('handeye.noPoseYet')); return; }
-      const ageMs = Math.round((Date.now() / 1000 - lp.ts) * 1000);
-      if (ageMs > 200) { setStatus(t('handeye.poseStale', { ms: ageMs })); return; }
-      // Reject degenerate poses: a pose source that just connected (e.g. ARX
-      // before /arx/dual_arm_status streams real readings) can report the
-      // origin / identity. Such a frame poisons AX=XB — the end-effector is
-      // physically never at the base origin. Translation magnitude in metres;
-      // < 2 cm from base origin means the reading hasn't populated yet.
-      const T = lp.T;
-      const tNorm = Math.hypot(T[0][3], T[1][3], T[2][3]);
-      if (tNorm < 0.02) { setStatus(t('handeye.poseDegenerate')); say('solveFail'); return; }
+    if (guided || connected) {
+      const problem = poseProblem(lp, Date.now());
+      if (problem === 'tracker') { setStatus(t('handeye.noPoseYet')); return false; }
+      if (problem === 'stale') {
+        setStatus(t('handeye.poseStale', { ms: Math.round(Date.now() - lp.ts * 1000) }));
+        return false;
+      }
+      if (problem) { setStatus(t('handeye.poseDegenerate')); return false; }
     }
 
     let imagePath;
@@ -354,6 +365,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
 
     const fname = basename(imagePath);
 
+    let count = recordedCount;
     if (lp) {
       const posesPathLocal = childPath(dir, 'poses.json');
       const meta = { tracker_source: trackerSource, device: lp.device, kind };
@@ -364,32 +376,43 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             poses_path: posesPathLocal, basename: fname, T: lp.T, ts: lp.ts, meta,
           });
           appended = true;
-          setRecordedCount(r.n);
-          if (posesPath !== posesPathLocal) setPosesPath(posesPathLocal);
+          count = r.n;
         } catch (e) {
           if (attempt === 1) {
-            setStatus(t('handeye.imagePoseAppendFailed', { error: e.message }));
+            setStatus(t('handeye.imagePoseAppendFailed', { error: e.message }), true);
+            setAutoCapture(false);
+            return false;
           }
         }
       }
-      if (appended) {
-        pushUndo({ kind: 'snap', path: imagePath });
-        setStatus(t('handeye.snappedPose', { name: fname })); say('captured', 600);
-      }
-    } else {
-      pushUndo({ kind: 'snap', path: imagePath });
-      setStatus(t('handeye.snapImageOnly', { name: fname })); say('captured', 600);
     }
+    if (currentSession.current.datasetPath !== dir || currentSession.current.setup !== setup) return false;
+    if (lp) setPosesPath(childPath(dir, 'poses.json'));
+    const frame = { name: fname, cell, T: lp?.T };
+    setSaved({ dir, setup, count, frames: [...(activeRecords?.frames ?? []), frame] });
+    pushUndo({ kind: 'snap', path: imagePath });
+    setStatus(t(lp ? 'handeye.snappedPose' : 'handeye.snapImageOnly', { name: fname }));
+    say(lp ? 'pair' : 'captured', 600);
 
-    if (dir === datasetPath) {
-      const ls = await api.listDataset(datasetPath);
-      setDatasetFiles(ls.files);
-      setSelected(ls.files.length);
-      // Stay in live view so the user keeps seeing the camera feed while
-      // recording — switching to 'frame' interrupts the workflow.
+    const ls = await api.listDataset(dir);
+    if (currentSession.current.datasetPath !== dir || currentSession.current.setup !== setup) return false;
+    setDatasetFiles(ls.files);
+    setSelected(ls.files.length);
+    return true;
+  };
+
+  const onSnap = async (cell = null) => {
+    if (snapInFlightRef.current || busy) return false;
+    snapInFlightRef.current = true;
+    try {
+      return await captureFrame(cell);
+    } catch (error) {
+      setStatus(t('common.snapFailed', { error: error.message }), true);
+      return false;
+    } finally {
+      snapInFlightRef.current = false;
     }
   };
-  onSnapRef.current = onSnap;
 
   const onDrop = async () => {
     if (!selectedPath) { setStatus(t('common.noFrameSelected')); return; }
@@ -404,7 +427,6 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
       setStatus(t('common.dropped', { name }));
     } catch (e) { setStatus(t('common.dropFailed', { error: e.message }), true); }
   };
-  onDropRef.current = onDrop;
 
   const onUndo = async () => {
     const stack = undoStackRef.current;
@@ -430,7 +452,11 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
       setStatus(t('common.undoFailed', { error: e.message }), true);
     }
   };
-  onUndoRef.current = onUndo;
+  useEffect(() => {
+    onSnapRef.current = onSnap;
+    onUndoRef.current = onUndo;
+    onDropRef.current = onDrop;
+  });
 
   // Keyboard shortcuts: ←/→ frame nav, Space=snap, Ctrl+Z=undo, Del/Bksp=drop.
   // Mirror the FisheyeTab handler exactly so muscle memory transfers.
@@ -461,36 +487,29 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
     return () => window.removeEventListener('keydown', handler);
   }, []);
 
-  // Auto-capture, cell-aware. LiveDetectedFrame fires onMeta on every
-  // detected tick; we snap only if (a) auto-capture is on, (b) we're
-  // outside the rate-limit window, (c) no snap is already in flight,
-  // (d) a tracker pose is fresh (handled inside onSnap), and (e) the
-  // board's centroid lands in a coverage cell we haven't claimed yet.
-  // This drives the user to fan out across the FOV — same UX the
-  // Intrinsics tab already uses.
-  const onAutoMeta = useCallback((meta) => {
-    if (!autoCapture || !liveDevice || !datasetPath) return;
-    const corners = meta?.corners;
-    const size = meta?.image_size;
-    if (!corners || corners.length < 4 || !size) return;
+  const onAutoMeta = useCallback(async meta => {
+    if (!liveDevice || !datasetPath || snapInFlightRef.current || busy) return;
+    if (meta.det_seq != null && meta.det_seq === lastDetection.current) return;
+    lastDetection.current = meta.det_seq;
+    const { corners, image_size: size } = meta;
+    if (guided) {
+      const sample = connected ? latestPoseRef.current : null;
+      const state = guideFrame(guideRef.current, meta, sample, poses, Date.now());
+      guideRef.current = state;
+      setGuide({ stream, ...state });
+      if (state.reason !== 'ready') return;
+    }
+    if (!autoCapture || !size || !corners || corners.length < 4) return;
     const now = performance.now();
     if (now - lastAutoSnapRef.current < autoCaptureRate * 1000) return;
-    if (autoSnapInFlightRef.current) return;
-    let sx = 0, sy = 0;
-    for (const c of corners) { sx += c[0]; sy += c[1]; }
-    const cx = sx / corners.length, cy = sy / corners.length;
-    const idx = cellIndexFor(cx, cy, size);
-    if (idx == null) return;
-    if (snappedCellsRef.current.has(idx)) return;
-    autoSnapInFlightRef.current = true;
+
+    const [x, y] = corners.reduce(([sx, sy], [cx, cy]) => [sx + cx, sy + cy], [0, 0]);
+    const idx = cellIndexFor(x / corners.length, y / corners.length, size);
+    if (idx == null || (!guided && cells.has(idx))) return;
     lastAutoSnapRef.current = now;
-    snappedCellsRef.current.add(idx);
-    (async () => {
-      try { await onSnapRef.current?.(); }
-      catch { snappedCellsRef.current.delete(idx); }
-      finally { autoSnapInFlightRef.current = false; }
-    })();
-  }, [autoCapture, autoCaptureRate, liveDevice, datasetPath]);
+    guideRef.current = null;
+    await onSnapRef.current?.(idx);
+  }, [guided, connected, poses, stream, cells, autoCapture, autoCaptureRate, liveDevice, datasetPath, busy]);
 
   const onRun = async () => {
     if (!datasetPath) { setStatus(t('handeye.pickDatasetFolder'), true); say('solveFail'); return; }
@@ -600,23 +619,14 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
   //   2. During recording — fall back to the cells the live auto-capture
   //      callback has already claimed, so the user sees the grid fill
   //      out as they wave the rig around even before solving.
-  // `tickCount` bumps once per auto-snap so the no-solve fallback re-renders.
-  const [coverageTick, setCoverageTick] = useState(0);
-  useEffect(() => { setCoverageTick(t => t + 1); }, [recordedCount]);
   const coverage = useMemo(() => {
     const fromSolve = computeCoverage(result?.per_frame_residuals, result?.image_size);
     if (fromSolve.filled > 0) return fromSolve;
-    // Fallback: synthesize from snappedCellsRef so the grid lights up live.
-    const total = fromSolve.total;
-    const cells = new Array(total).fill(false);
-    for (const idx of snappedCellsRef.current) {
-      if (idx >= 0 && idx < total) cells[idx] = true;
-    }
-    const filled = cells.reduce((n, on) => n + (on ? 1 : 0), 0);
-    return { cells, filled, total, percent: Math.round((filled / total) * 100) };
-  }, [result, coverageTick]);
-
-  const selectedPath = datasetFiles[selected - 1];
+    const { total } = fromSolve;
+    const grid = Array.from({ length: total }, (_, index) => cells.has(index));
+    const filled = grid.filter(Boolean).length;
+    return { cells: grid, filled, total, percent: Math.round((filled / total) * 100) };
+  }, [result, cells]);
 
   return (
     <div className="workspace">
@@ -632,8 +642,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             hint={
               trackerSource === 'file'    ? (posesPath ? basename(posesPath) : t('handeye.pickJson')) :
               trackerSource === 'arx'     ? (arxDevice || t('handeye.pickDevice')) :
-              trackerSource === 'oculus'  ? (oculusDevice || t('handeye.pickDevice')) :
-              trackerSource === 'pico'    ? (picoDevice || t('handeye.pickDevice')) :
+              trackerSource === 'oculus' || trackerSource === 'pico' ? deviceKey :
               trackerSource === 'ros2'    ? (trackerRos2Topic || t('handeye.pickTopic')) :
                                             (steamvrSerial || t('handeye.pickTracker'))
             }
@@ -674,7 +683,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
                 <Field label={t('handeye.device')}>
                   <select className="select" value={oculusDevice} disabled={connected}
                     onChange={e => setOculusDevice(e.target.value)}>
-                    <option value="">{t('common.none')}</option>
+                    <option value="">{kind === 'ctrl' ? 'controller_R' : 'hmd'}</option>
                     <option value="quest3">Quest 3</option>
                     <option value="quest2">Quest 2</option>
                     <option value="questpro">Quest Pro</option>
@@ -736,7 +745,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
                 {connected && (
                   <div className="mono" style={{ fontSize: 10.5,
                     color: (poseStaleMs ?? 999) < 200 ? 'var(--ok)' : 'var(--warn)' }}>
-                    ● {trackerDeviceKey()} · {poseHz} Hz · {poseStaleMs == null ? '—' : `${poseStaleMs} ms`}
+                    ● {deviceKey} · {poseHz} Hz · {poseStaleMs == null ? '—' : `${poseStaleMs} ms`}
                   </div>
                 )}
               </>
@@ -745,7 +754,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
           <Section title={t('handeye.dataset')} hint={datasetFiles.length ? t('common.images', { count: datasetFiles.length }) : t('common.notLoaded')}>
             <Field label={t('common.folder')}>
               <input className="input" value={datasetPath} placeholder={t('framePlaceholder.pathOrPlaceholder')}
-                onChange={e => setDatasetPath(e.target.value)}/>
+                onChange={e => { setDatasetPath(e.target.value); setDatasetFiles([]); }}/>
             </Field>
             <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr 1fr', gap:6 }}>
               <button className="btn" onClick={onPickDataset}>{t('handeye.pick')}</button>
@@ -784,7 +793,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
           <CaptureControls
             autoCapture={autoCapture} onAuto={setAutoCapture}
             autoRate={autoCaptureRate} onAutoRate={setAutoCaptureRate}
-            onSnap={onSnap} onDrop={onDrop}
+            onSnap={() => onSnap()} onDrop={onDrop} guided={guided}
             coverage={coverage.percent} coverageCells={coverage.cells}/>
         </div>
         <SolverButton onSolve={onRun} onSave={result?.ok ? onSaveYaml : null} busy={busy} label={t('handeye.solveAxxb')}
@@ -801,6 +810,15 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
           <Seg value={viewMode} onChange={setViewMode} options={[
             {value:'live',label:t('handeye.viewLive')},{value:'frame',label:t('handeye.viewFrame')},{value:'scene',label:t('handeye.viewScene')}
           ]}/>
+          {viewMode === 'live' && (
+            <Seg value={captureMode} onChange={value => {
+              setCaptureMode(value);
+              setAutoCapture(false);
+            }} options={[
+              { value: 'free', label: t('guide.free') },
+              { value: 'pose', label: t('guide.pose') },
+            ]}/>
+          )}
           <Chk checked={showBoard} onChange={setShowBoard}>{t('handeye.board')}</Chk>
           <div className="spacer"/>
           <div className="read">
@@ -814,6 +832,10 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
           coverage={coverage.percent}
           okBelow={HE_TRANS_OK} warnBelow={HE_TRANS_WARN}
           errUnit=" mm" errHint={t('handeye.perFrameErrHint')} colorMode="mid-good"/>
+        {guided && viewMode === 'live' && (
+          <HandEyeGuide poses={poses} guide={guide?.stream === stream ? guide : null} solvePattern={solvePattern}
+            camera={liveDevice} dataset={datasetPath} connected={connected} auto={autoCapture} say={say}/>
+        )}
         <div className="vp-body" style={{ gridTemplateColumns: '1fr 0.7fr', gap: 1, background: 'var(--view-border)' }}>
           <div className="vp-cell">
             <span className="vp-label">{t('handeye.sceneLabel')}</span>
@@ -839,9 +861,9 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
             </Scene3D>
           </div>
           <div className="vp-cell" style={{ background: 'var(--view-bg)', overflow:'hidden' }}>
-            <span className="vp-label">{selectedPath ? t('handeye.camImageNamed', { name: basename(selectedPath) }) : t('handeye.camImage')}</span>
+            <span className="vp-label">{viewMode !== 'live' && selectedPath ? t('handeye.camImageNamed', { name: basename(selectedPath) }) : t('handeye.camImage')}</span>
             {viewMode === 'live' && liveDevice ? (
-              autoCapture
+              (autoCapture || guided)
                 ? <LiveDetectedFrame device={liveDevice} board={board}
                     showCorners={showBoard} showOrigin={true}
                     onMeta={onAutoMeta}/>

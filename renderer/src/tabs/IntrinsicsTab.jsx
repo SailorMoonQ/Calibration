@@ -6,6 +6,7 @@ import { DetectedFrame } from '../components/DetectedFrame.jsx';
 import { RectifiedFrame } from '../components/RectifiedFrame.jsx';
 import { RectifiedLivePreview } from '../components/RectifiedLivePreview.jsx';
 import { LivePreview } from '../components/LivePreview.jsx';
+import { PinholeGuide } from '../components/CaptureGuide.jsx';
 import { LiveDetectedFrame } from '../components/LiveDetectedFrame.jsx';
 import { useCameraSource, CameraSourcePanel } from '../components/CameraSource.jsx';
 import {
@@ -18,7 +19,7 @@ import { extentFromImageSize } from '../lib/boardMetrics.js';
 import { GUIDED_STEPS, PINHOLE_PROFILE } from '../lib/guidedSequence.js';
 import { makeRectGeometry } from '../lib/smartCapture/geometry.js';
 import { useSmartCapture } from '../lib/smartCapture/useSmartCapture.js';
-import { speak } from '../lib/voice.js';
+import { useVoicePrompts } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
 import { boardPayload, restoreBoard, DEFAULT_CHESS_BOARD } from '../lib/board.js';
 import { confirm } from '../components/confirm.jsx';
@@ -168,28 +169,7 @@ export function IntrinsicsTab({ active, tweaks }) {
     if (stack.length > UNDO_LIMIT) stack.shift();
   };
 
-  // Voice prompts (Edge-TTS clips, Chinese). Gated by settings; the per-snap
-  // "captured" cue is rate-limited so rapid auto-captures don't stutter the audio.
-  const voicePrompts = !!tweaks?.voicePrompts;
-  const lastSpokeRef = useRef({});
-  const voiceErrRef = useRef('');
-  const say = useCallback((name, minGapMs = 0) => {
-    if (!voicePrompts) return;
-    const now = performance.now();
-    if (minGapMs && now - (lastSpokeRef.current[name] || 0) < minGapMs) return;
-    lastSpokeRef.current[name] = now;
-    speak(name).catch((e) => {
-      // AbortError ("play() interrupted by a new load request") is EXPECTED: a
-      // newer cue intentionally cut this one off (one shared <audio>). Only
-      // surface genuine blocks, de-duped so a persistent block doesn't overwrite
-      // the status bar on every cue.
-      if (e?.name === 'AbortError') return;
-      const msg = e?.message || e?.name || 'play blocked';
-      if (msg === voiceErrRef.current) return;
-      voiceErrRef.current = msg;
-      setStatus(t('intrinsics.voicePlayFailed', { name, error: msg }), true);
-    });
-  }, [voicePrompts, t]);
+  const say = useVoicePrompts(tweaks?.voicePrompts, setStatus);
 
   const onPickFolder = async () => {
     const p = await pickFolder(datasetPath || undefined);
@@ -539,30 +519,6 @@ export function IntrinsicsTab({ active, tweaks }) {
       ) : (
         emptyCell(t('intrinsics.connectOrLoad'))
       )}
-      {showLive && liveDetect && autoCapture && capture.autoHud && (() => {
-        const r = capture.autoHud.reason;
-        const color = r === 'capturing' ? 'var(--ok)' : r === 'blurry' || r === 'noBoard' ? 'var(--warn)' : 'var(--text-2)';
-        return (
-          <div style={{
-            position: 'absolute', top: 10, left: '50%', transform: 'translateX(-50%)',
-            background: 'rgba(3,6,10,0.94)', border: `1.5px solid ${color}`, borderRadius: 7,
-            padding: '8px 14px', display: 'flex', flexDirection: 'column', gap: 5, minWidth: 196,
-            fontFamily: 'JetBrains Mono', fontSize: 12.5, fontWeight: 600, color: 'var(--text)',
-            boxShadow: '0 8px 24px rgba(0,0,0,0.72)', backdropFilter: 'blur(6px)',
-            textShadow: '0 1px 3px rgba(0,0,0,0.9)',
-          }}>
-            {capture.autoHud.guidedLabel && (
-              <div style={{ color: 'var(--text)', fontSize: 12, fontWeight: 700 }}>{capture.autoHud.guidedLabel}</div>
-            )}
-            <div><span style={{ color }}>⦿ {t('intrinsics.autoCapture')} · {t(`intrinsics.auto_${r}`)}</span>
-              {typeof capture.autoHud.tilt === 'number' && <span style={{ color: 'var(--text-2)', fontWeight: 600 }}>  ∠{capture.autoHud.tilt.toFixed(0)}°</span>}
-            </div>
-            <div style={{ height: 4, background: 'rgba(255,255,255,0.18)', borderRadius: 2, overflow: 'hidden' }}>
-              <div style={{ height: '100%', width: `${Math.round((capture.autoHud.dwell || 0) * 100)}%`, background: 'var(--ok)', transition: 'width 80ms linear' }}/>
-            </div>
-          </div>
-        );
-      })()}
       {result?.ok && <div className="vp-corner-read">
         <div>fx <b>{K[0][0].toFixed(2)}</b>  fy <b>{K[1][1].toFixed(2)}</b></div>
         <div>cx <b>{K[0][2].toFixed(2)}</b>  cy <b>{K[1][2].toFixed(2)}</b></div>
@@ -654,7 +610,8 @@ export function IntrinsicsTab({ active, tweaks }) {
             coverageCounts={coverage.counts}
             coverageMeanErr={coverage.meanErr}
             coverageMask={coverage.mask}
-            coverageGuidance={coverage.guidance}
+            guided={guidedMode}
+            coverageGuidance={guidedMode ? null : coverage.guidance}
             okBelow={PX_OK} warnBelow={PX_WARN}/>
         </div>
         <SolverButton onSolve={onRun} onSave={result?.ok ? onSave : null} busy={busy}
@@ -702,6 +659,10 @@ export function IntrinsicsTab({ active, tweaks }) {
         </div>
         <FrameStrip frames={frames} selected={selectedFrame} onSelect={(id) => { setSelected(id); setViewMode('frame'); }} coverage={coverage.percent}
           errUnit=" px" errHint={t('intrinsics.perFrameErrHint')}/>
+        {showLive && liveDetect && (!calibrated || view === 'raw' || view === 'split') && (
+          <PinholeGuide capture={capture} guided={guidedMode} auto={autoCapture}
+            dataset={datasetPath} mirror={mirror} target={TARGET_PER_CELL}/>
+        )}
         {(() => {
           // Pick which cells to render. Until we have intrinsics, the undistorted
           // cell is not meaningful — collapse to the raw cell at full width

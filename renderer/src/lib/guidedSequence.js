@@ -132,7 +132,17 @@ export function regionOk(step, m, extent) {
   return Math.hypot(m.centroid.x - t.x, m.centroid.y - t.y) <= t.acceptR;
 }
 
-// Does the live board's orientation/size satisfy the step's pose requirement?
+// Called after the board reaches the target region but misses the pose gate.
+export function poseCue(step, metrics, profile) {
+  if (step.pose === 'dist') {
+    if (step.scale !== 'mid') return step.scale;
+    if (metrics.scale == null) return 'board';
+    return metrics.scale <= profile.SCALE_FAR ? 'near' : 'far';
+  }
+  return step.pose === 'tilted' ? 'tiltHint' : step.pose;
+}
+
+// Does the board meet the pose requirement for this step?
 export function poseOk(step, m, profile = FISHEYE_PROFILE) {
   switch (step.pose) {
     case 'frontal':

@@ -17,7 +17,7 @@ import { totalPolarCells, polarCellAt, RINGS, SECTORS } from '../lib/polarCovera
 import { GUIDED_STEPS, FISHEYE_PROFILE } from '../lib/guidedSequence.js';
 import { makePolarGeometry } from '../lib/smartCapture/geometry.js';
 import { useSmartCapture } from '../lib/smartCapture/useSmartCapture.js';
-import { speak } from '../lib/voice.js';
+import { useVoicePrompts } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
 import { boardPayload, restoreBoard, DEFAULT_CHESS_BOARD } from '../lib/board.js';
 import { confirm } from '../components/confirm.jsx';
@@ -238,29 +238,7 @@ export function FisheyeTab({ active, tweaks }) {
 
   useEffect(() => { localStorage.setItem('calib_fisheye_capmode', captureMode); }, [captureMode]);
 
-  // Voice prompts (Edge-TTS clips, Chinese). Gated by settings; the per-snap
-  // "captured" cue is rate-limited so rapid auto-captures don't stutter the audio.
-  const voicePrompts = !!tweaks?.voicePrompts;
-  const lastSpokeRef = useRef({});
-  const voiceErrRef = useRef('');
-  const say = useCallback((name, minGapMs = 0) => {
-    if (!voicePrompts) return;
-    const now = performance.now();
-    if (minGapMs && now - (lastSpokeRef.current[name] || 0) < minGapMs) return;
-    lastSpokeRef.current[name] = now;
-    speak(name).catch((e) => {
-      // AbortError ("play() interrupted by a new load request") is EXPECTED: a newer
-      // cue intentionally cut this one off (one shared <audio>, prompts don't stack).
-      // That's not a failure — swallow it. Only surface genuine blocks (autoplay
-      // NotAllowedError, missing codec/device, …), de-duped so a persistent block
-      // doesn't overwrite the status bar on every cue.
-      if (e?.name === 'AbortError') return;
-      const msg = e?.message || e?.name || 'play blocked';
-      if (msg === voiceErrRef.current) return;
-      voiceErrRef.current = msg;
-      setStatus(t('fisheye.voicePlayFailed', { name, error: msg }), true);
-    });
-  }, [voicePrompts, t]);
+  const say = useVoicePrompts(tweaks?.voicePrompts, setStatus);
 
   // Mirror flip only affects the live preview picture, so this effect keeps just
   // the localStorage persistence — the smart-capture hook owns mirror for the
@@ -740,8 +718,9 @@ export function FisheyeTab({ active, tweaks }) {
             onAutoRate={setAutoRate}
             onSnap={onSnap} onDrop={onDrop}
             coverage={coverage.percent}
+            guided={guidedMode}
             polar={{ cells: coverage.cells, counts: coverage.counts, meanErr: coverage.meanErr,
-                     guidance: coverage.guidance, rings: RINGS, sectors: SECTORS }}
+                     guidance: guidedMode ? null : coverage.guidance, rings: RINGS, sectors: SECTORS }}
             okBelow={PX_OK} warnBelow={PX_WARN}/>
         </div>
         <SolverButton onSolve={onRun} onSave={result?.ok ? onSave : null} busy={busy}
