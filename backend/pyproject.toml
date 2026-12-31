@@ -2,34 +2,24 @@
 name = "calib-backend"
 version = "0.4.0"
 description = "Calibration Workbench backend — OpenCV + SteamVR + bundle adjustment."
-requires-python = ">=3.10"
-dependencies = [
-  "fastapi>=0.115",
-  "uvicorn[standard]>=0.32",
-  "pydantic>=2.9",
-  # numpy<2 强制: ROS2 cv_bridge 与 numpy 2.x 同载会段错误。
-  "numpy>=1.26,<2",
-  # 非 contrib 即可: 仅用 aruco/charuco, 自 OpenCV 4.7 已并入主仓库 objdetect。
-  "opencv-python>=4.10",
-  # 仅用于把标定板页面存成 PDF: OpenCV 只能写位图, 而印出来尺寸要准就得让
-  # 页面尺寸以点为单位写进 PDF, 不能靠打印对话框的缩放。
-  "pillow>=10.0",
-  "ruamel.yaml>=0.18",
-]
+requires-python = ">=3.10,<3.13"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
 
 [project.optional-dependencies]
 dev = [
   "pyinstaller>=6.11",
   "pytest>=8.3",
-  "httpx>=0.27",
+  "httpx2>=2",
   # scipy 仅测试 (test_pico_pose) 用到, 运行时后端不 import, 故归 dev。
   "scipy>=1.13",
-  "mcap_protobuf_support>=0.5",
   "foxglove-schemas-protobuf>=0.3",
   "ruff>=0.15",
 ]
-# On Linux with SteamVR installed:
-steamvr = ["triad-openvr>=1.0.0"]
+# The triad_openvr submodule imports the OpenVR Python bindings.
+steamvr = ["openvr>=1.26"]
 # Quest3(s) via OculusReader submodule (third_party/oculus_reader).
 # Requires `adb` on the host and the teleop APK installed on the device.
 # pure-python-adb only ever publishes pre-releases on PyPI (latest 0.3.0.dev0),

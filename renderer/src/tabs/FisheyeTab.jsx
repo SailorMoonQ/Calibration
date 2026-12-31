@@ -1,3 +1,4 @@
+import { basename } from '../lib/paths.js';
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Section, Seg, Chk, Field, Matrix } from '../components/primitives.jsx';
@@ -8,7 +9,7 @@ import { LivePreview } from '../components/LivePreview.jsx';
 import { LiveDetectedFrame } from '../components/LiveDetectedFrame.jsx';
 import { useCameraSource, CameraSourcePanel } from '../components/CameraSource.jsx';
 import {
-  FrameStrip, ErrorPanel, TargetPanel,
+  FrameStrip, ResultsPanel, ReprojectionPanel, TargetPanel,
   CaptureControls, SolverButton, SolverPanel,
   trafficKindForRms, trafficColor,
 } from '../components/panels.jsx';
@@ -18,7 +19,7 @@ import { makePolarGeometry } from '../lib/smartCapture/geometry.js';
 import { useSmartCapture } from '../lib/smartCapture/useSmartCapture.js';
 import { speak } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
-import { DEFAULT_CHESS_BOARD } from '../lib/board.js';
+import { boardPayload, restoreBoard, DEFAULT_CHESS_BOARD } from '../lib/board.js';
 import { confirm } from '../components/confirm.jsx';
 import { api, pickFolder, pickSaveFile, pickOpenFile } from '../api/client.js';
 
@@ -94,7 +95,7 @@ export function FisheyeTab({ active, tweaks }) {
   const errByPath = useMemo(() => {
     if (!result?.ok) return null;
     const m = new Map();
-    (result.detected_paths || []).forEach((p, i) => m.set(p, result.per_frame_err?.[i] ?? 0));
+    (result.detected_paths || []).forEach((p, i) => m.set(p, result.per_frame_err?.[i] ?? null));
     return m;
   }, [result]);
   const residualsByPath = useMemo(() => {
@@ -127,7 +128,7 @@ export function FisheyeTab({ active, tweaks }) {
   const geometry = useMemo(() => makePolarGeometry(covCircle), [covCircle]);
 
   const frames = useMemo(() => datasetFiles.map((p, i) => ({
-    id: i + 1, err: errByPath?.get(p) ?? 0, tx: 0, ty: 0, rot: 0,
+    id: i + 1, err: errByPath?.get(p) ?? null, tx: 0, ty: 0, rot: 0,
   })), [datasetFiles, errByPath]);
 
   const [selected, setSelected] = useState(1);
@@ -150,15 +151,6 @@ export function FisheyeTab({ active, tweaks }) {
     }).catch(e => !cancelled && setStatus(t('common.listingFailed', { error: e.message }), true));
     return () => { cancelled = true; };
   }, [datasetPath]);
-
-  const boardPayload = () => ({
-    type: board.type,
-    cols: board.cols,
-    rows: board.rows,
-    square: board.sq,
-    marker: board.marker ?? null,
-    dictionary: 'DICT_5X5_100',
-  });
 
   const onPickFolder = async () => {
     const p = await pickFolder(datasetPath || undefined);
@@ -356,7 +348,7 @@ export function FisheyeTab({ active, tweaks }) {
 
   const onDrop = async () => {
     if (!selectedPath) { setStatus(t('common.noFrameSelected')); return; }
-    const name = selectedPath.split('/').pop();
+    const name = basename(selectedPath);
     try {
       const r = await api.deleteFrame(selectedPath);
       pushUndo({ kind: 'drop', path: selectedPath, trashPath: r.trash_path });
@@ -378,11 +370,11 @@ export function FisheyeTab({ active, tweaks }) {
       if (entry.kind === 'snap') {
         await api.deleteFrame(entry.path);
         await refreshDataset();
-        setStatus(t('common.undidSnap', { name: entry.path.split('/').pop() }));
+        setStatus(t('common.undidSnap', { name: basename(entry.path) }));
       } else if (entry.kind === 'drop') {
         await api.restoreFrame(entry.trashPath, entry.path);
         await refreshDataset();
-        setStatus(t('common.undidDrop', { name: entry.path.split('/').pop() }));
+        setStatus(t('common.undidDrop', { name: basename(entry.path) }));
       } else if (entry.kind === 'clear') {
         for (const e of entry.entries) await api.restoreFrame(e.trashPath, e.path);
         await refreshDataset();
@@ -444,7 +436,7 @@ export function FisheyeTab({ active, tweaks }) {
         pushUndo({ kind: 'snap', path: r.path });
         capture.markFromManualSnap({ silent: guided });
         if (guided) { capture.advanceGuidedShot(); say('captured', 600); }
-        setStatus(t('common.snapped', { name: r.path.split('/').pop() }));
+        setStatus(t('common.snapped', { name: basename(r.path) }));
         // Refresh the listing but keep the live view in the cell — the user is
         // mid-capture and shouldn't have the frame jump to the just-saved still.
         if (dir === datasetPath) await refreshDataset();
@@ -465,7 +457,7 @@ export function FisheyeTab({ active, tweaks }) {
     setBusy(true); setStatus(t('fisheye.solving')); say('solveStart');
     try {
       const res = await api.calibrate('fisheye', {
-        board: boardPayload(),
+        board: boardPayload(board),
         model,
         dataset_path: datasetPath,
       });
@@ -483,7 +475,7 @@ export function FisheyeTab({ active, tweaks }) {
     // file backed up. The original pick-a-file YAML export below is unchanged.
     const slot = cameraSlotFromSource(liveDevice, datasetPath);
     let extra = '', extraErr = false;
-    if (slot) {
+    if (slot && window.calib?.platform === 'linux') {
       try {
         const r = await api.exportCameraIntrix({
           slot,
@@ -504,7 +496,7 @@ export function FisheyeTab({ active, tweaks }) {
     try {
       await api.saveCalibration({
         path: p, kind: 'fisheye',
-        result, board: boardPayload(), dataset_path: datasetPath || null,
+        result, board: boardPayload(board), dataset_path: datasetPath || null,
       });
       const fmt = p.toLowerCase().endsWith('.json') ? 'json' : 'yaml';
       setStatus(t('common.savedFmt', { fmt, path: p }) + extra);
@@ -519,6 +511,7 @@ export function FisheyeTab({ active, tweaks }) {
       const d = resp.data || {};
       const Kload = d.K || null;
       const Dload = d.D || [];
+      setBoard(current => restoreBoard(d.board, current));
       setResult({
         ok: true,
         rms: d.rms ?? 0,
@@ -541,7 +534,7 @@ export function FisheyeTab({ active, tweaks }) {
       const fmt = p.toLowerCase().endsWith('.json') ? 'json' : 'yaml';
       const fxRound = Kload?.[0]?.[0]?.toFixed?.(1) ?? '?';
       const rmsRound = (d.rms ?? 0).toFixed(3);
-      setStatus(t('fisheye.loadedDetail', { fmt, name: p.split('/').pop(), rms: rmsRound, fx: fxRound }));
+      setStatus(t('fisheye.loadedDetail', { fmt, name: basename(p), rms: rmsRound, fx: fxRound }));
     } catch (e) { setStatus(t('common.loadFailed', { error: e.message }), true); }
   };
 
@@ -555,8 +548,6 @@ export function FisheyeTab({ active, tweaks }) {
     : ZERO_K;
   const D = result?.D ?? [];
 
-  const histData = result?.per_frame_err ?? [];
-  const sparkData = useMemo(() => frames.map(f => f.err), [frames]);
 
   const selectedPath = datasetFiles[selected - 1];
   const calibrated = !!(result?.ok && Kraw && D.length);
@@ -589,7 +580,7 @@ export function FisheyeTab({ active, tweaks }) {
   const rawCell = (
     <div className="vp-cell" key="raw">
       <span className="vp-label">
-        {showLive ? t('fisheye.liveLabel', { device: liveDevice }) : t('fisheye.rawDistorted')}
+        {showLive ? t('fisheye.liveLabel', { device: cam.deviceLabel }) : t('fisheye.rawDistorted')}
       </span>
       {showLive ? (
         liveDetect
@@ -615,6 +606,7 @@ export function FisheyeTab({ active, tweaks }) {
           showCorners={showBoard}
           showOrigin={true}
           overlay={showResid ? 'residuals' : 'none'}
+          imageSize={result?.image_size}
           residuals={residualsByPath?.get(selectedPath)}/>
       ) : (
         emptyCell(t('fisheye.connectOrLoad'))
@@ -644,12 +636,12 @@ export function FisheyeTab({ active, tweaks }) {
           </div>
         );
       })()}
-      <div className="vp-corner-read">
+      {result?.ok && <div className="vp-corner-read">
         <div>fx <b>{K44[0][0].toFixed(2)}</b>  fy <b>{K44[1][1].toFixed(2)}</b></div>
         <div>cx <b>{K44[0][2].toFixed(2)}</b>  cy <b>{K44[1][2].toFixed(2)}</b></div>
         <div>k₁ <b>{(D[0] ?? 0).toFixed(4)}</b>  k₂ <b>{(D[1] ?? 0).toFixed(4)}</b></div>
         <div>k₃ <b>{(D[2] ?? 0).toFixed(4)}</b>  k₄ <b>{(D[3] ?? 0).toFixed(4)}</b></div>
-      </div>
+      </div>}
     </div>
   );
 
@@ -705,7 +697,11 @@ export function FisheyeTab({ active, tweaks }) {
             </div>
             {status && <div className="mono" style={{ fontSize: 10.5, color: 'var(--text-3)', marginTop: 2 }}>{status}</div>}
           </Section>
-          <TargetPanel board={board} onBoard={setBoard}/>
+          <TargetPanel board={board} onBoard={next => {
+            if (busy) return;
+            setBoard(next);
+            setResult(null);
+          }}/>
           <Section title={t('fisheye.projectionModel')} hint={model}>
             <Seg value={model} onChange={setModel} full options={[
               {value:'equidistant',label:t('fisheye.modelEquidistant')},{value:'kb',label:t('fisheye.modelKb')},{value:'omni',label:t('fisheye.modelOmni')}
@@ -748,7 +744,7 @@ export function FisheyeTab({ active, tweaks }) {
                      guidance: coverage.guidance, rings: RINGS, sectors: SECTORS }}
             okBelow={PX_OK} warnBelow={PX_WARN}/>
         </div>
-        <SolverButton onSolve={onRun} busy={busy}
+        <SolverButton onSolve={onRun} onSave={result?.ok ? onSave : null} busy={busy}
           status={status}
           statusKind={
             !status ? undefined :
@@ -823,8 +819,8 @@ export function FisheyeTab({ active, tweaks }) {
             {result?.ok ? `● ${rms.toFixed(2)} px` : busy ? t('common.solvingDot') : t('common.idleDot')}
           </span>
         </div>
-        <div className="rail-scroll">
-          <ErrorPanel rms={rms} frames={sparkData} histData={histData}
+        <ResultsPanel result={result} busy={busy}>
+          <ReprojectionPanel result={result}
             okBelow={PX_OK} warnBelow={PX_WARN}/>
           <Section title={t('fisheye.kFisheye')}>
             <Matrix m={K44}/>
@@ -844,7 +840,7 @@ export function FisheyeTab({ active, tweaks }) {
             cost={result?.final_cost ?? 0} costUnit="px²"
             cond={0}
             algo={t('fisheye.algo')}/>
-        </div>
+        </ResultsPanel>
         <div style={{ padding: 10, borderTop: '1px solid var(--border-soft)', background: 'var(--surface-2)', display: 'flex', gap: 6 }}>
           <button className="btn" style={{flex:1}} onClick={onLoad}>{t('common.load')}</button>
           <button className="btn primary" style={{flex:1}} onClick={onSave} disabled={!result?.ok}>{t('common.save')}</button>

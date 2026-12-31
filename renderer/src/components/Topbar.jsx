@@ -9,7 +9,8 @@ import { setLang, normalizeLang } from '../i18n';
 // Map a /dev/videoN path to a short label. Anything else falls through.
 function camLabel(device) {
   const m = /^\/dev\/video(\d+)$/.exec(device);
-  return m ? `cam${m[1]}` : device;
+  if (m) return `cam${m[1]}`;
+  return device.startsWith('camera:') ? `cam ${device.slice(-4)}` : device;
 }
 
 function fpsStatus(fps, target) {
@@ -71,14 +72,11 @@ export function Topbar({ tweaks, setTweaks, settingsOpen, onToggleSettings, onCl
   return (
     <div className="topbar">
       <span className="brand"><span className="brand-mark"/>{t('topbar.brand')}</span>
-      <span className="divider"/>
       <div className="session">
         {camPills}
         {steamPill}
         {dropPills}
       </div>
-      <span className="divider"/>
-      <span className="session"><span className="path">~/projects/vr_rig/calib/session_0419.toml</span></span>
       <span className="spacer"/>
       <Seg value={normalizeLang(i18n.language)} onChange={setLang} options={[
         { value: 'en', label: 'EN' },

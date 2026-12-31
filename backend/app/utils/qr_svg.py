@@ -1,7 +1,6 @@
 from __future__ import annotations
 
-from functools import lru_cache
-
+from functools import cache
 
 # Minimal QR encoder for byte-mode payloads used as a dependency-free fallback.
 # Versions 1-5 at error correction level L cover URLs up to 106 UTF-8 bytes.
@@ -206,7 +205,7 @@ def _bit(value: int, index: int) -> bool:
     return ((value >> index) & 1) != 0
 
 
-@lru_cache(maxsize=None)
+@cache
 def _gf_tables() -> tuple[list[int], list[int]]:
     exp = [0] * 512
     log = [0] * 256
@@ -229,7 +228,7 @@ def _gf_mul(a: int, b: int) -> int:
     return exp[log[a] + log[b]]
 
 
-@lru_cache(maxsize=None)
+@cache
 def _rs_generator(degree: int) -> tuple[int, ...]:
     poly = [1]
     exp, _log = _gf_tables()

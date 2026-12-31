@@ -34,8 +34,8 @@ class Ros2ImageSource:
 
     def start(self) -> None:
         with self._lock:
-            self._refs += 1
             if self._sub is not None:
+                self._refs += 1
                 return
             node = ros2_context.ensure_started()
             try:
@@ -45,7 +45,6 @@ class Ros2ImageSource:
             except ImportError as e:
                 # The original ImportError gets buried as a 500; surface a clear
                 # actionable hint so the renderer rail status reads cleanly.
-                self._refs -= 1
                 missing = str(e).split("'")[-2] if "'" in str(e) else str(e)
                 raise RuntimeError(
                     f"ros2 dep missing ({missing}) — apt install "
@@ -55,6 +54,7 @@ class Ros2ImageSource:
             self._sub = node.create_subscription(
                 CompressedImage, self.topic, self._on_msg, qos_profile_sensor_data
             )
+            self._refs += 1
             log.info("ros2 subscribed · %s", self.topic)
 
     def _on_msg(self, msg) -> None:

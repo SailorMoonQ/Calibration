@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from PIL import Image
 from pydantic import ValidationError
 
-from app import __version__
+from app import __version__, voice
 from app.calib import _io, boardgen, chain, extrinsics, fisheye, handeye, intrinsics
 from app.models import (
     Board,
@@ -35,22 +35,17 @@ from app.models import (
     IntrinsicsRequest,
     LinkRequest,
 )
-from app.sources import control_store
 from app.sources import autotune as autotune_mod
-from app.sources import roi_store
+from app.sources import control_store, roi_store, ros2_context, v4l2_controls
 from app.sources import manager as source_manager
 from app.sources import opencv as opencv_source
-from app.sources import ros2_context
-from app.sources import v4l2_controls
 from app.utils import yaml_io
-from app import voice
 
 log = logging.getLogger("calib.api")
 router = APIRouter()
 
-# <repo>/dataset — auto-save target for Link-tab captures (routes.py is at
-# <repo>/backend/app/api/routes.py, so the repo root is parents[3]).
-_DATASET_ROOT = Path(__file__).resolve().parents[3] / "dataset"
+# Packaged apps run from read-only resources. Development keeps its local dataset.
+_DATASET_ROOT = Path(os.environ.get("CALIB_DATASET_ROOT", Path(__file__).resolve().parents[3] / "dataset"))
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -87,7 +82,7 @@ async def voice_qrcode() -> Response:
 
 
 @router.get("/sources")
-async def list_sources() -> dict:
+def list_sources() -> dict:
     cameras = source_manager.list_devices()
     return {
         "cameras": cameras,
@@ -96,12 +91,12 @@ async def list_sources() -> dict:
 
 
 @router.get("/stream/devices")
-async def stream_devices() -> dict:
+def stream_devices() -> dict:
     return {"cameras": source_manager.list_devices()}
 
 
 @router.get("/stream/ros2_topics")
-async def stream_ros2_topics() -> dict:
+def stream_ros2_topics() -> dict:
     """Live discovery of sensor_msgs/CompressedImage topics on the ROS2 graph.
     503 when rclpy isn't importable so the renderer can show a clear hint."""
     try:
@@ -112,7 +107,7 @@ async def stream_ros2_topics() -> dict:
 
 
 @router.get("/stream/info")
-async def stream_info(device: str) -> dict:
+def stream_info(device: str) -> dict:
     """Per-source live info. ros2:<topic> sources can fail to start when their
     deps aren't installed — surface that as a 503 with the actionable message
     rather than an opaque 500 from the source's RuntimeError."""
@@ -128,7 +123,7 @@ async def stream_info(device: str) -> dict:
 
 
 @router.get("/stream/resolutions")
-async def stream_resolutions(device: str) -> dict:
+def stream_resolutions(device: str) -> dict:
     """Driver-advertised modes for a USB camera, surfaced as a list the renderer
     can hand to a <datalist>. ros2 sources have no static mode list (the publisher
     decides), so we return [] rather than 400 — keeps the call site uniform."""
@@ -139,7 +134,7 @@ async def stream_resolutions(device: str) -> dict:
 
 
 @router.post("/stream/resolution")
-async def stream_set_resolution(body: dict) -> dict:
+def stream_set_resolution(body: dict) -> dict:
     """Bounce a USB camera at a new width×height. ros2:<topic> sources have no
     knob — the publisher dictates the size — so we 400 those rather than silently
     no-op. Bumping refs around the call keeps the underlying source alive past the
@@ -176,7 +171,7 @@ def _control_key(device: str) -> tuple[str, str]:
 
 
 @router.get("/camera/controls")
-async def camera_controls(device: str) -> dict:
+def camera_controls(device: str) -> dict:
     """Enumerate the camera's V4L2 controls, plus its stored presets.
 
     Returns supported=False with a reason (rather than an error) for sources that
@@ -194,7 +189,7 @@ async def camera_controls(device: str) -> dict:
 
 
 @router.post("/camera/control")
-async def camera_set_control(body: dict) -> dict:
+def camera_set_control(body: dict) -> dict:
     """Set one control and return the REFRESHED full list.
 
     Returning the whole list is deliberate: changing one control can lock or
@@ -287,7 +282,7 @@ async def camera_presets_mutate(body: dict) -> dict:
 
 
 @router.post("/camera/autotune")
-async def camera_autotune(body: dict) -> dict:
+def camera_autotune(body: dict) -> dict:
     """Drive exposure and gain to a measured target, closed loop.
 
     Closed loop rather than a formula because V4L2 does not define what a gain
@@ -355,8 +350,8 @@ async def camera_autotune(body: dict) -> dict:
             exposure=int(exp.get("value") or exp["min"]),
             gain=int(gain.get("value") or gain["min"]) if gain else 0,
         )
-        result = await asyncio.to_thread(
-            autotune_mod.run_autotune, src, apply_control, limits, t,
+        result = autotune_mod.run_autotune(
+            src, apply_control, limits, t,
             float(body.get("settle_s") or 0.28), start,
         )
     finally:
@@ -375,7 +370,7 @@ async def camera_autotune(body: dict) -> dict:
 
 
 @router.get("/camera/roi")
-async def camera_get_roi(device: str) -> dict:
+def camera_get_roi(device: str) -> dict:
     """Current ROI, the source's frame size, and whether the driver could do the
     crop in hardware.
 
@@ -388,6 +383,7 @@ async def camera_get_roi(device: str) -> dict:
     stored = roi_store.get_roi(key)
     size = None
     live = None
+    src = None
     try:
         src = source_manager.get(device)
         info = src.info()
@@ -397,6 +393,9 @@ async def camera_get_roi(device: str) -> dict:
     except Exception:
         # Not streaming yet is normal — the stored ROI is still meaningful.
         pass
+    finally:
+        if src is not None:
+            source_manager.release(device)
     # Ask the source whether it is applying the crop rather than re-deriving it:
     # the size reported to consumers is the size AFTER cropping, so comparing
     # that against for_size would flag every working crop as stale.
@@ -412,7 +411,7 @@ async def camera_get_roi(device: str) -> dict:
 
 
 @router.post("/camera/roi")
-async def camera_set_roi(body: dict) -> dict:
+def camera_set_roi(body: dict) -> dict:
     """Set or clear the ROI. `{clear: true}` removes it.
 
     Applied to the running source immediately (no restart — cropping happens
@@ -440,6 +439,7 @@ async def camera_set_roi(body: dict) -> dict:
         if isinstance(fs, (list, tuple)) and len(fs) == 2:
             roi["for_size"] = [int(fs[0]), int(fs[1])]
     stored = roi_store.set_roi(key, keyed_by, roi)
+    src = None
     try:
         src = source_manager.get(device)
         if hasattr(src, "set_roi"):
@@ -452,11 +452,14 @@ async def camera_set_roi(body: dict) -> dict:
         # Persisted but not live: say so rather than reporting plain success,
         # because the preview will not match what was just saved.
         return {"key": key, "roi": stored, "applied": False, "error": str(e)}
+    finally:
+        if src is not None:
+            source_manager.release(device)
     return {"key": key, "roi": stored, "applied": True, "error": None}
 
 
 @router.post("/stream/clip")
-async def stream_set_clip(body: dict) -> dict:
+def stream_set_clip(body: dict) -> dict:
     """Update the post-grab clip target for a USB source. width/height of 0 (or
     omitted) disables clipping. ros2 sources don't run through the same clip path
     so we 400 those — there's no useful action to take."""
@@ -482,7 +485,7 @@ async def stream_set_clip(body: dict) -> dict:
 
 
 @router.get("/stream/mjpeg")
-async def stream_mjpeg(device: str, fps: int = 30, quality: int = 70):
+def stream_mjpeg(device: str, fps: int = 30, quality: int = 70):
     src = source_manager.get(device)
     if not src.wait_frame(timeout=3.0):
         source_manager.release(device)
@@ -504,6 +507,7 @@ async def stream_mjpeg(device: str, fps: int = 30, quality: int = 70):
                     await asyncio.sleep(min_interval - (now - last_sent))
                 frame = src.read()
                 if frame is None:
+                    await asyncio.sleep(0.003)
                     continue
                 last_seq = src._latest_seq
                 ok, buf = await asyncio.to_thread(
@@ -531,7 +535,7 @@ async def stream_mjpeg(device: str, fps: int = 30, quality: int = 70):
 
 
 @router.get("/stream/mjpeg_rect")
-async def stream_mjpeg_rect(
+def stream_mjpeg_rect(
     device: str,
     fx: float, fy: float, cx: float, cy: float,
     k1: float = 0.0, k2: float = 0.0, k3: float = 0.0, k4: float = 0.0,
@@ -600,6 +604,7 @@ async def stream_mjpeg_rect(
                     await asyncio.sleep(min_interval - (now - last_sent))
                 frame = src.read()
                 if frame is None:
+                    await asyncio.sleep(0.003)
                     continue
                 last_seq = src._latest_seq
                 if method == "remap":
@@ -634,7 +639,7 @@ async def stream_mjpeg_rect(
 
 
 @router.post("/stream/snap")
-async def stream_snap(body: dict) -> dict:
+def stream_snap(body: dict) -> dict:
     device = body.get("device")
     out_dir = body.get("dir")
     if not device or not out_dir:
@@ -650,9 +655,10 @@ async def stream_snap(body: dict) -> dict:
         ts = time.strftime("%Y%m%d_%H%M%S")
         ms = int((time.time() % 1) * 1000)
         path = os.path.join(out_dir, f"snap_{ts}_{ms:03d}.jpg")
-        ok = cv2.imwrite(path, frame)
-        if not ok:
-            raise HTTPException(status_code=500, detail=f"write failed: {path}")
+        try:
+            _io.save_jpeg(path, frame)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=f"write failed: {path}") from exc
         h, w = frame.shape[:2]
         return {"ok": True, "path": path, "image_size": [w, h]}
     finally:
@@ -660,7 +666,7 @@ async def stream_snap(body: dict) -> dict:
 
 
 @router.post("/stream/snap_pair")
-async def stream_snap_pair(body: dict) -> dict:
+def stream_snap_pair(body: dict) -> dict:
     """Snap both cameras with a shared filename. Required for stereo: the solver pairs by basename."""
     device0 = body.get("device0")
     device1 = body.get("device1")
@@ -669,8 +675,9 @@ async def stream_snap_pair(body: dict) -> dict:
     if not (device0 and device1 and dir0 and dir1):
         raise HTTPException(status_code=400, detail="need device0/device1 + dir0/dir1")
     src0 = source_manager.get(device0)
-    src1 = source_manager.get(device1)
+    src1 = None
     try:
+        src1 = source_manager.get(device1)
         if not (src0.wait_frame(timeout=3.0) and src1.wait_frame(timeout=3.0)):
             raise HTTPException(status_code=503, detail="one of the cameras produced no frame")
         f0 = src0.read()
@@ -684,20 +691,22 @@ async def stream_snap_pair(body: dict) -> dict:
         name = f"pair_{ts}_{ms:03d}.jpg"
         p0 = os.path.join(dir0, name)
         p1 = os.path.join(dir1, name)
-        ok0 = cv2.imwrite(p0, f0)
-        ok1 = cv2.imwrite(p1, f1)
-        if not (ok0 and ok1):
-            raise HTTPException(status_code=500, detail="write failed")
+        try:
+            _io.save_jpeg(p0, f0)
+            _io.save_jpeg(p1, f1)
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail="write failed") from exc
         return {"ok": True, "path0": p0, "path1": p1,
                 "image_size0": [f0.shape[1], f0.shape[0]],
                 "image_size1": [f1.shape[1], f1.shape[0]]}
     finally:
         source_manager.release(device0)
-        source_manager.release(device1)
+        if src1 is not None:
+            source_manager.release(device1)
 
 
 @router.get("/dataset/list", response_model=DatasetListResponse)
-async def dataset_list(path: str) -> DatasetListResponse:
+def dataset_list(path: str) -> DatasetListResponse:
     files = _io.list_dataset(path)
     return DatasetListResponse(path=path, count=len(files), files=files)
 
@@ -747,9 +756,6 @@ def _new_K(model: str, K: np.ndarray, D: np.ndarray, w: int, h: int, **kwargs) -
     raise ValueError(f"unknown model: {model!r}")
 
 
-_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff")
-
-
 @router.post("/dataset/delete")
 async def dataset_delete(body: dict):
     """Soft-delete: move the file into <dataset_dir>/.trash/ so the renderer can undo
@@ -759,7 +765,7 @@ async def dataset_delete(body: dict):
     if not path or not os.path.isfile(path):
         raise HTTPException(status_code=404, detail="not found")
     ext = os.path.splitext(path)[1].lower()
-    if ext not in _IMAGE_EXTS:
+    if ext not in _io.IMAGE_EXTS:
         raise HTTPException(status_code=400, detail=f"refusing to delete non-image: {ext}")
     parent = os.path.dirname(path)
     trash_dir = os.path.join(parent, ".trash")
@@ -792,7 +798,7 @@ async def dataset_clear(body: dict):
             src = os.path.join(path, name)
             if not os.path.isfile(src):
                 continue
-            if os.path.splitext(name)[1].lower() not in _IMAGE_EXTS:
+            if os.path.splitext(name)[1].lower() not in _io.IMAGE_EXTS:
                 continue
             dest = os.path.join(trash_dir, name)
             if os.path.exists(dest):
@@ -816,7 +822,7 @@ async def dataset_restore(body: dict):
     if not original:
         raise HTTPException(status_code=400, detail="need original_path")
     for p in (trash_path, original):
-        if os.path.splitext(p)[1].lower() not in _IMAGE_EXTS:
+        if os.path.splitext(p)[1].lower() not in _io.IMAGE_EXTS:
             raise HTTPException(status_code=400, detail=f"non-image path: {p}")
     if os.path.exists(original):
         raise HTTPException(status_code=409, detail=f"original path already exists: {original}")
@@ -829,7 +835,7 @@ async def dataset_restore(body: dict):
 
 
 @router.post("/dataset/rectified")
-async def dataset_rectified(body: dict):
+def dataset_rectified(body: dict):
     """Rectify the image at `path` with {K, D, model, ...params, method}.
 
     `model` selects the rectification family:
@@ -855,9 +861,10 @@ async def dataset_rectified(body: dict):
     if method not in ("remap", "undistort"):
         raise HTTPException(status_code=400, detail=f"unknown method: {method}")
 
-    img = cv2.imread(path)
-    if img is None:
-        raise HTTPException(status_code=415, detail="cannot decode image")
+    try:
+        img = _io.load_image(path)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=415, detail="cannot decode image") from exc
     h, w = img.shape[:2]
     if model == "fisheye":
         balance = float(body.get("balance", 0.5))
@@ -914,7 +921,7 @@ def _render_requested(board: Board, mode: str, dpi: int, paper: str,
 
 
 @router.get("/board/preview.png")
-async def board_preview(
+def board_preview(
     board_type: str = "charuco",
     cols: int = 11,
     rows: int = 8,
@@ -946,7 +953,7 @@ async def board_preview(
 
 
 @router.post("/board/export")
-async def board_export(body: dict) -> dict:
+def board_export(body: dict) -> dict:
     """Writes the board to `path` as PNG or PDF, at full `dpi` — never downsampled.
 
     PDF goes through Pillow because the page has to carry its size in points; a
@@ -983,44 +990,47 @@ async def board_export(body: dict) -> dict:
 
 
 @router.post("/detect", response_model=DetectResponse)
-async def detect(req: DetectRequest) -> DetectResponse:
+def detect(req: DetectRequest) -> DetectResponse:
     return intrinsics.detect_board(req.image_b64, req.board)
 
 
 @router.post("/detect/file", response_model=DetectResponse)
-async def detect_file(req: DetectFileRequest) -> DetectResponse:
+def detect_file(req: DetectFileRequest) -> DetectResponse:
     if not os.path.isfile(req.path):
         raise HTTPException(status_code=404, detail="not found")
-    return intrinsics.detect_board_file(req.path, req.board)
+    try:
+        return intrinsics.detect_board_file(req.path, req.board)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=415, detail="cannot decode image") from exc
 
 
 @router.post("/calibrate/intrinsics", response_model=CalibrationResult)
-async def calibrate_intrinsics(req: IntrinsicsRequest) -> CalibrationResult:
+def calibrate_intrinsics(req: IntrinsicsRequest) -> CalibrationResult:
     return intrinsics.calibrate(req)
 
 
 @router.post("/calibrate/fisheye", response_model=CalibrationResult)
-async def calibrate_fisheye(req: FisheyeRequest) -> CalibrationResult:
+def calibrate_fisheye(req: FisheyeRequest) -> CalibrationResult:
     return fisheye.calibrate(req)
 
 
 @router.post("/calibrate/extrinsics", response_model=CalibrationResult)
-async def calibrate_extrinsics(req: ExtrinsicsRequest) -> CalibrationResult:
+def calibrate_extrinsics(req: ExtrinsicsRequest) -> CalibrationResult:
     return extrinsics.calibrate(req)
 
 
 @router.post("/calibrate/handeye", response_model=CalibrationResult)
-async def calibrate_handeye(req: HandEyeRequest) -> CalibrationResult:
+def calibrate_handeye(req: HandEyeRequest) -> CalibrationResult:
     return handeye.calibrate(req)
 
 
 @router.post("/calibrate/chain", response_model=CalibrationResult)
-async def calibrate_chain(req: ChainRequest) -> CalibrationResult:
+def calibrate_chain(req: ChainRequest) -> CalibrationResult:
     return chain.calibrate(req)
 
 
 @router.post("/calibrate/link", response_model=CalibrationResult)
-async def calibrate_link(req: LinkRequest) -> CalibrationResult:
+def calibrate_link(req: LinkRequest) -> CalibrationResult:
     """Inline rigid-link solver. Same math as /calibrate/chain, poses passed as dicts."""
     return chain.calibrate_link(req)
 
@@ -1066,7 +1076,7 @@ async def recording_save(body: dict) -> dict:
 
     Two addressing modes:
       - explicit `path`: write exactly there (file-dialog callers).
-      - `session` + `name`: auto-place at <repo>/dataset/<session>/<name>.json
+      - `session` + `name`: auto-place at <dataset root>/<session>/<name>.json
         — used by the Link tab's one-click capture, so no save dialog is
         needed. With `unique` set, a pre-existing session folder is suffixed
         (`_2`, `_3`, …) so a capture never overwrites an earlier one; the
@@ -1208,7 +1218,7 @@ async def handeye_append_pose(body: dict) -> dict:
 
 
 @router.post("/recording/import_mcap")
-async def recording_import_mcap(body: dict) -> dict:
+def recording_import_mcap(body: dict) -> dict:
     """Read an MCAP file and extract foxglove.PoseInFrame messages on the given topic.
 
     Body: { mcap_path, topic, out_path }
@@ -1307,7 +1317,7 @@ def _load_two_streams(body: dict) -> tuple[str, str, dict, dict]:
 
 
 @router.post("/recording/sync/estimate")
-async def recording_sync_estimate(body: dict) -> dict:
+def recording_sync_estimate(body: dict) -> dict:
     """Cross-correlate speed signals to estimate Δt. No pairing, no file write.
 
     Returned Δt is what the user fine-tunes in the UI before calling /recording/sync.
@@ -1333,7 +1343,7 @@ async def recording_sync_estimate(body: dict) -> dict:
 
 
 @router.post("/recording/sync")
-async def recording_sync(body: dict) -> dict:
+def recording_sync(body: dict) -> dict:
     """Sync two pose recordings into a paired-sample JSON.
 
     Body accepts new keys (a_path, b_path) or legacy keys (vive_path, umi_path).
@@ -1394,7 +1404,7 @@ async def recording_sync(body: dict) -> dict:
 
 
 @router.post("/calibrate/handeye_pose")
-async def calibrate_handeye_pose(body: dict) -> CalibrationResult:
+def calibrate_handeye_pose(body: dict) -> CalibrationResult:
     """Solve the rigid link X between two synced pose streams.
     Body: { synced_path, method = "daniilidis", pattern = "eye_in_hand" }.
     """
@@ -1417,7 +1427,7 @@ async def calibrate_handeye_pose(body: dict) -> CalibrationResult:
 
 
 @router.post("/calibrate/handeye_pose_all")
-async def calibrate_handeye_pose_all(body: dict) -> dict:
+def calibrate_handeye_pose_all(body: dict) -> dict:
     """Solve the rigid link X with all five cv2.calibrateHandEye methods.
 
     Body: { synced_path, pattern = "eye_in_hand" }. Each method's rotation and
@@ -1484,7 +1494,7 @@ async def calibrate_handeye_pose_all(body: dict) -> dict:
 
 
 @router.get("/recording/list_topics")
-async def recording_list_topics(mcap_path: str) -> dict:
+def recording_list_topics(mcap_path: str) -> dict:
     """Peek at the MCAP file and return topics whose schema is foxglove.PoseInFrame."""
     if not mcap_path or not os.path.isfile(mcap_path):
         raise HTTPException(status_code=404, detail="mcap not found")
@@ -1516,7 +1526,7 @@ async def recording_list_topics(mcap_path: str) -> dict:
 
 
 @router.post("/recording/import_file")
-async def recording_import_file(body: dict) -> dict:
+def recording_import_file(body: dict) -> dict:
     """Normalize a json or yaml pose recording into the canonical on-disk shape.
 
     Body: { path, format = "json" | "yaml" }.
@@ -1707,6 +1717,14 @@ async def poses_stream(
             pose_manager.release(name)
 
 
+async def _wait_for_disconnect(ws: WebSocket) -> None:
+    # A stalled camera blocks the next send, so listen for close independently.
+    while True:
+        message = await ws.receive()
+        if message["type"] == "websocket.disconnect":
+            return
+
+
 @router.websocket("/stream/ws")
 async def stream_ws(
     ws: WebSocket,
@@ -1727,9 +1745,14 @@ async def stream_ws(
     When `detect=0`, corners is empty and encoding is the only per-frame work.
     """
     await ws.accept()
-    src = source_manager.get(device)
     try:
-        if not src.wait_frame(timeout=3.0):
+        src = await asyncio.to_thread(source_manager.get, device)
+    except RuntimeError:
+        await ws.close(code=1011, reason="camera unavailable")
+        return
+
+    try:
+        if not await asyncio.to_thread(src.wait_frame, timeout=3.0):
             await ws.close(code=1011, reason="no frame from camera")
             return
 
@@ -1805,17 +1828,19 @@ async def stream_ws(
                     det_state = {"corners": [], "ids": None, "sharpness": None, "det_seq": det_n}
 
         det_task = asyncio.create_task(detector()) if detect else None
+        disconnect = asyncio.create_task(_wait_for_disconnect(ws))
         try:
             last_seq = -1
-            while True:
-                # wait for a fresh frame (sequence-based wakeup keeps latency low)
-                while src._latest_seq == last_seq:
+            while not disconnect.done():
+                if src._latest_seq == last_seq:
                     await asyncio.sleep(0.003)
-                now = time.time()
+                    continue
+                now = time.monotonic()
                 if last_sent and now - last_sent < min_interval:
                     await asyncio.sleep(min_interval - (now - last_sent))
                 frame = src.read()
                 if frame is None:
+                    await asyncio.sleep(0.003)
                     continue
                 seq = src._latest_seq
                 last_seq = seq
@@ -1841,18 +1866,17 @@ async def stream_ws(
                     await ws.send_bytes(payload)
                 except (WebSocketDisconnect, RuntimeError):
                     break
-                last_sent = time.time()
+                last_sent = time.monotonic()
         finally:
             det_stop = True
+            disconnect.cancel()
             if det_task is not None:
                 det_task.cancel()
-                try:
-                    await det_task
-                except (asyncio.CancelledError, Exception):  # noqa: BLE001
-                    pass
+                await asyncio.gather(det_task, return_exceptions=True)
+            await asyncio.gather(disconnect, return_exceptions=True)
     except WebSocketDisconnect:
         pass
     except Exception:
         log.exception("stream/ws failed")
     finally:
-        source_manager.release(device)
+        await asyncio.to_thread(source_manager.release, device)

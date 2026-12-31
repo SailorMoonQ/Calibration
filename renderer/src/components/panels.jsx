@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Section, Seg, Field, Chk, KV, NumInput, Spark, Histogram } from './primitives.jsx';
 import { useTelemetry } from '../lib/telemetry.jsx';
 import { polarCellGeometry } from '../lib/polarCoverage.js';
-import { BOARD_DICTS, DEFAULT_BOARD_DICT } from '../lib/board.js';
+import { BOARD_DICTS, DEFAULT_BOARD_DICT, DEFAULT_BOARD_MARKER_M } from '../lib/board.js';
 
 function FrameThumb({ f }) {
   return (
@@ -230,6 +230,28 @@ function residualStats(data) {
   return { mean, max, sigma };
 }
 
+export function ResultsPanel({ result, busy, children }) {
+  const { t } = useTranslation();
+  return (
+    <div className="rail-scroll">
+      {result?.ok ? children : (
+        <div className="results-empty" role="status">
+          <strong>{busy ? t('common.solvingDot') : t('panels.emptyResults')}</strong>
+          {!busy && <span>{result?.message || t('panels.resultsHint')}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function ReprojectionPanel({ result, ...props }) {
+  const errors = useMemo(() => (result?.per_frame_residuals || []).flatMap(
+    frame => frame.map(([, , dx, dy]) => Math.hypot(dx, dy)),
+  ), [result]);
+  if (!result?.ok) return null;
+  return <ErrorPanel {...props} rms={result.rms} frames={result.per_frame_err || []} histData={errors}/>;
+}
+
 export function ErrorPanel({
   rms, frames, histData,
   title,
@@ -264,15 +286,15 @@ export function ErrorPanel({
           )}
         </div>
 
-        <div className="chart-wrap" style={{ marginTop: 8 }}>
-          <div className="chart-title"><span>{t('panels.perFrameRms')}</span><b>{t('panels.framesCount', { count: frames.length })}</b></div>
+        {frames.length > 0 && <div className="chart-wrap" style={{ marginTop: 8 }}>
+          <div className="chart-title"><span>{t('panels.perFrameError')}</span><b>{t('panels.framesCount', { count: frames.length })}</b></div>
           <Spark data={frames} w={280} h={46} color={color} threshold={warnBelow}/>
-        </div>
+        </div>}
 
-        <div className="chart-wrap" style={{ marginTop: 6 }}>
-          <div className="chart-title"><span>{t('panels.residualDistribution')}</span><b>{t('panels.cornersCount', { count: histData.length })}</b></div>
+        {histData.length > 0 && <div className="chart-wrap" style={{ marginTop: 6 }}>
+          <div className="chart-title"><span>{t('panels.residualDistribution')}</span><b>{unit === 'px' ? t('panels.cornersCount', { count: histData.length }) : t('panels.framesCount', { count: histData.length })}</b></div>
           <Histogram data={histData} w={280} h={54} color={color} unit={unit}/>
-        </div>
+        </div>}
       </Section>
     </div>
   );
@@ -334,8 +356,24 @@ export function CaptureControls({
   );
 }
 
-export function SolverButton({ onSolve, busy, label, status, statusKind }) {
+export function SolverButton({ onSolve, onSave, busy, label, status, statusKind }) {
   const { t } = useTranslation();
+  useEffect(() => {
+    function onKey(event) {
+      if (event.defaultPrevented || event.repeat || event.altKey || event.shiftKey) return;
+      if (!(event.ctrlKey || event.metaKey) || document.querySelector('[aria-modal="true"]')) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!busy) onSolve();
+      } else if (event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        if (!busy) onSave?.();
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, onSolve, onSave]);
+
   // statusKind: 'err' | 'warn' | 'ok' | undefined — drives the color of the status line.
   const color =
     statusKind === 'err'  ? 'var(--err)'  :
@@ -446,7 +484,7 @@ export function TargetPanel({ board, onBoard }) {
       {board.type === 'charuco' && (
         <>
           <Field label={t('panels.marker')}>
-            <NumInput value={board.marker || 0.018} step={0.001} onChange={v => onBoard({...board, marker: v})} suffix="m"/>
+            <NumInput value={board.marker ?? DEFAULT_BOARD_MARKER_M} step={0.001} onChange={v => onBoard({...board, marker: v})} suffix="m"/>
           </Field>
           <Field label={t('panels.dict')}>
             <select className="select" value={board.dictionary || DEFAULT_BOARD_DICT}

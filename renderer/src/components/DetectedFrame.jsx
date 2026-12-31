@@ -1,74 +1,47 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, frameUrl } from '../api/client.js';
 
-// Cache detection results per (path|board-key) so switching frames is instant on revisit.
-const detectionCache = new Map();
-
-function boardKey(b) {
-  return `${b.type}:${b.cols}x${b.rows}:${b.sq}:${b.marker ?? ''}`;
-}
+import { boardPayload } from '../lib/board.js';
 
 export function DetectedFrame({
-  path, board,
+  path, board, imageSize,
   showCorners = true, showOrigin = true, overlay = 'none',
   residuals,                // optional [[x,y,ex,ey],...] — if present, used instead of live detection
   residualScale = 40,
   mirror = false,           // display-only horizontal flip
 }) {
   const { t } = useTranslation();
-  const [img, setImg] = useState(null);
-  const [det, setDet] = useState(null);
-  const [err, setErr] = useState(null);
-  const reqSeq = useRef(0);
+  const [image, setImage] = useState(null);
+  const [result, setResult] = useState(null);
+  const img = image?.path === path ? image.url : null;
+  const needsDetection = !!path && !residuals;
 
-  // Load the image URL (async because backend info comes from Electron IPC)
   useEffect(() => {
-    let cancelled = false;
     if (!path) return;
-    frameUrl(path).then(u => !cancelled && setImg(u));
+    let cancelled = false;
+    frameUrl(path).then(url => { if (!cancelled) setImage({ path, url }); });
     return () => { cancelled = true; };
   }, [path]);
 
-  // Detection — skipped when residuals are provided (calibration already detected).
-  // We always reset state at the top of the effect so a previous frame's
-  // {detected: false} doesn't bleed into the next frame and leave a stale
-  // "no board detected" overlay on top of a perfectly-detected image.
+  // The backend cache validates image content, even when a path is reused.
   useEffect(() => {
-    setErr(null);
-    if (!path) { setDet(null); return; }
-    if (residuals) { setDet(null); return; }  // calibrated frame — trust the residuals
+    if (!needsDetection) return;
+    let cancelled = false;
+    api.detectFile({ path, board: boardPayload(board) })
+      .then(det => { if (!cancelled) setResult({ path, board, det }); })
+      .catch(e => { if (!cancelled) setResult({ path, board, err: e.message }); });
+    return () => { cancelled = true; };
+  }, [needsDetection, path, board]);
 
-    const key = `${path}|${boardKey(board)}`;
-    const cached = detectionCache.get(key);
-    if (cached) { setDet(cached); return; }
-
-    const seq = ++reqSeq.current;
-    setDet(null);
-    api.detectFile({
-      path,
-      board: {
-        type: board.type,
-        cols: board.cols,
-        rows: board.rows,
-        square: board.sq,
-        marker: board.marker ?? null,
-        dictionary: 'DICT_5X5_100',
-      },
-    }).then(r => {
-      if (seq !== reqSeq.current) return;
-      detectionCache.set(key, r);
-      setDet(r);
-    }).catch(e => seq === reqSeq.current && setErr(e.message));
-  }, [path, board.type, board.cols, board.rows, board.sq, board.marker, !!residuals]);
-
-  const size = det?.image_size;
-  const w = size?.[0] ?? 1920;
-  const h = size?.[1] ?? 1200;
-
-  const corners = residuals
-    ? residuals.map(r => [r[0], r[1]])
-    : (det?.corners ?? []);
+  const current = needsDetection && result?.path === path && result.board === board ? result : null;
+  const det = current?.det;
+  const err = current?.err;
+  const [w, h] = (residuals ? imageSize : det?.image_size) ?? [1920, 1200];
+  const corners = useMemo(
+    () => residuals ? residuals.map(r => [r[0], r[1]]) : (det?.corners ?? []),
+    [residuals, det],
+  );
   const cornerR = useMemo(() => Math.max(2, Math.round(Math.min(w, h) / 300)), [w, h]);
   const axisLen = useMemo(() => Math.min(w, h) * 0.06, [w, h]);
 
@@ -115,7 +88,7 @@ export function DetectedFrame({
           </g>
         );
       })}
-      {showCorners && overlay !== 'residuals' && corners.map((c, i) => (
+      {showCorners && (!residuals || overlay !== 'residuals') && corners.map((c, i) => (
         <g key={i}>
           <circle cx={c[0]} cy={c[1]} r={cornerR * 2} fill="none" stroke="oklch(0.75 0.17 40)" strokeWidth={cornerR * 0.4}/>
           <circle cx={c[0]} cy={c[1]} r={cornerR * 0.5} fill="oklch(0.75 0.17 40)"/>

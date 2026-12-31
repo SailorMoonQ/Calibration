@@ -1,15 +1,20 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, session } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, screen, session } = require('electron');
 const path = require('path');
 const { startSidecar, stopSidecar } = require('./sidecar');
 
-const isDev = process.env.NODE_ENV === 'development';
+const isDev = !app.isPackaged && process.env.NODE_ENV === 'development';
 let mainWindow = null;
 let backend = null;
 
 async function createWindow() {
   // Idempotent: on macOS `activate` re-creates the window while the sidecar
   // from the first launch is still running.
-  if (!backend) backend = await startSidecar({ isDev });
+  if (!backend) {
+    const datasetRoot = app.isPackaged
+      ? path.join(app.getPath('documents'), 'Calibration Workbench', 'dataset')
+      : undefined;
+    backend = await startSidecar({ isDev, datasetRoot });
+  }
 
   // Voice commands use the browser SpeechRecognition / getUserMedia, which
   // require microphone permission. The page is loaded over file:// (packaged)
@@ -21,17 +26,20 @@ async function createWindow() {
   });
   session.defaultSession.setPermissionCheckHandler((_wc, permission) => grantMic(permission));
 
-  // Drop the default File / Edit / View / Window / Help bar — the workbench
-  // has its own tabs and the boilerplate menu just adds vertical clutter.
-  // On Linux / Windows this removes the bar entirely; macOS keeps the OS
-  // top menu (unavoidable) but the in-window strip disappears.
-  Menu.setApplicationMenu(null);
+  if (process.platform === 'darwin') {
+    Menu.setApplicationMenu(Menu.buildFromTemplate([
+      { role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' },
+    ]));
+  } else {
+    Menu.setApplicationMenu(null);
+  }
 
+  const { width, height } = screen.getPrimaryDisplay().workAreaSize;
   mainWindow = new BrowserWindow({
-    width: 1600,
-    height: 1000,
-    minWidth: 1200,
-    minHeight: 760,
+    width: Math.min(width, 1600),
+    height: Math.min(height, 1000),
+    minWidth: Math.min(width, 1024),
+    minHeight: Math.min(height, 640),
     backgroundColor: '#0f1216',
     title: 'Calibration Workbench',
     autoHideMenuBar: true,
@@ -47,14 +55,13 @@ async function createWindow() {
   });
 
   mainWindow.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('http://localhost:5173') && !url.startsWith('file://')) {
-      e.preventDefault();
-      shell.openExternal(url);
-    }
+    e.preventDefault();
+    if (url.startsWith('https://')) shell.openExternal(url);
   });
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   if (isDev) {
-    await mainWindow.loadURL('http://localhost:5173');
+    await mainWindow.loadURL('http://127.0.0.1:5173');
     mainWindow.webContents.openDevTools({ mode: 'detach' });
   } else {
     await mainWindow.loadFile(path.join(__dirname, '..', 'renderer', 'dist', 'index.html'));
@@ -119,12 +126,15 @@ ipcMain.handle('dialog:pickOpenFile', async (_evt, { defaultPath, filters } = {}
   return res.filePaths[0];
 });
 
+let starting = null;
 function startApp() {
-  return createWindow().catch((err) => {
+  if (starting) return starting;
+  starting = createWindow().catch((err) => {
     console.error('startup failed:', err);
     dialog.showErrorBox('Calibration Workbench failed to start', String(err.message || err));
     app.quit();
-  });
+  }).finally(() => { starting = null; });
+  return starting;
 }
 
 app.whenReady().then(startApp);

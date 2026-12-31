@@ -1,3 +1,4 @@
+import { basename } from '../lib/paths.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Section, Field } from '../components/primitives.jsx';
@@ -213,7 +214,7 @@ export function RoiFovTab() {
       const d = resp.data || {};
       if (!d.K) { setStatus(t('roi.noKInFile'), true); return; }
       setK(d.K);
-      setLoadedFrom(p.split('/').pop());
+      setLoadedFrom(basename(p));
       setLoadedRms(typeof d.rms === 'number' ? d.rms : null);
       setStatus('');
     } catch (e) {
@@ -396,7 +397,7 @@ export function RoiFovTab() {
         <div className="vp-body vp-split" style={{ gridTemplateColumns: '1fr' }}>
           <div className="vp-cell" style={{ position: 'relative' }}>
             <span className="vp-label">
-              {liveDevice ? t('roi.liveLabel', { device: liveDevice }) : t('roi.noCamera')}
+              {liveDevice ? t('roi.liveLabel', { device: cam.deviceLabel }) : t('roi.noCamera')}
             </span>
             {liveDevice
               ? <>

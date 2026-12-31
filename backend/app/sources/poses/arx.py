@@ -11,8 +11,8 @@ import logging
 import math
 import threading
 
-from app.sources.poses import PoseSource
 from app.sources import ros2_context
+from app.sources.poses import PoseSource
 
 log = logging.getLogger("calib.source.arx")
 
@@ -60,11 +60,11 @@ class ArxPoseSource(PoseSource):
         log.info("ArxPoseSource subscribed · %s", STATUS_TOPIC)
 
     def _on_status(self, msg) -> None:
-        l = _pose_msg_to_4x4(msg.left_arm.end_pos_status)
-        r = _pose_msg_to_4x4(msg.right_arm.end_pos_status)
+        left = _pose_msg_to_4x4(msg.left_arm.end_pos_status)
+        right = _pose_msg_to_4x4(msg.right_arm.end_pos_status)
         with self._lock:
-            self._latest["arx_ee_l"] = l
-            self._latest["arx_ee_r"] = r
+            self._latest["arx_ee_l"] = left
+            self._latest["arx_ee_r"] = right
 
     def hello(self) -> dict:
         return {"devices": list(DEVICES), "gt_T_a_b": None, "bases": 0}

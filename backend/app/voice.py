@@ -18,7 +18,6 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
-
 COMMAND_LABELS = {
     "calibrate": "标定",
     "photo": "拍照",

@@ -31,8 +31,7 @@ def detect_board(image_b64: str, board: Board) -> DetectResponse:
 
 
 def detect_board_file(path: str, board: Board) -> DetectResponse:
-    gray, size = _io.load_image_gray(path)
-    res = _io.detect_board(gray, board)
+    res, size = _io.detect_file(path, board)
     if res is None:
         return DetectResponse(detected=False, corners=[], image_size=size)
     img, _obj = res
