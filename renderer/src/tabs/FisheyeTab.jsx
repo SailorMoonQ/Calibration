@@ -17,6 +17,7 @@ import { totalPolarCells, polarCellAt, RINGS, SECTORS } from '../lib/polarCovera
 import { GUIDED_STEPS, FISHEYE_PROFILE } from '../lib/guidedSequence.js';
 import { makePolarGeometry } from '../lib/smartCapture/geometry.js';
 import { useSmartCapture } from '../lib/smartCapture/useSmartCapture.js';
+import { pushCaptureUndo } from '../lib/captureHistory.js';
 import { useVoicePrompts } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
 import { boardPayload, restoreBoard, DEFAULT_CHESS_BOARD } from '../lib/board.js';
@@ -228,13 +229,8 @@ export function FisheyeTab({ active, tweaks }) {
   // Undo stack: bounded LIFO of {kind: 'snap'|'drop', path, trashPath?}.
   // - snap: undo deletes (trashes) the just-snapped file
   // - drop: undo restores from .trash/ back to original path
-  const UNDO_LIMIT = 20;
   const undoStackRef = useRef([]);
-  const pushUndo = (entry) => {
-    const stack = undoStackRef.current;
-    stack.push(entry);
-    if (stack.length > UNDO_LIMIT) stack.shift();
-  };
+  const pushUndo = entry => pushCaptureUndo(undoStackRef.current, entry);
 
   useEffect(() => { localStorage.setItem('calib_fisheye_capmode', captureMode); }, [captureMode]);
 

@@ -87,6 +87,7 @@ export function CameraSourcePanel({ source, onLivePreview }) {
   } = source;
 
   const onModeChange = (v) => {
+    if (v === sourceMode) return;
     setSourceMode(v);
     setLiveDevice('');
     setRos2Topic('');

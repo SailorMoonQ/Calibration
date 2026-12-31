@@ -19,6 +19,7 @@ import { extentFromImageSize } from '../lib/boardMetrics.js';
 import { GUIDED_STEPS, PINHOLE_PROFILE } from '../lib/guidedSequence.js';
 import { makeRectGeometry } from '../lib/smartCapture/geometry.js';
 import { useSmartCapture } from '../lib/smartCapture/useSmartCapture.js';
+import { pushCaptureUndo } from '../lib/captureHistory.js';
 import { useVoicePrompts } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
 import { boardPayload, restoreBoard, DEFAULT_CHESS_BOARD } from '../lib/board.js';
@@ -161,13 +162,8 @@ export function IntrinsicsTab({ active, tweaks }) {
   useVoiceCommands(active === 'intrinsics' && !!tweaks?.voiceCommands, voiceHandlers);
 
   // Bounded undo stack of {kind: 'snap'|'drop', path, trashPath?}.
-  const UNDO_LIMIT = 20;
   const undoStackRef = useRef([]);
-  const pushUndo = (entry) => {
-    const stack = undoStackRef.current;
-    stack.push(entry);
-    if (stack.length > UNDO_LIMIT) stack.shift();
-  };
+  const pushUndo = entry => pushCaptureUndo(undoStackRef.current, entry);
 
   const say = useVoicePrompts(tweaks?.voicePrompts, setStatus);
 

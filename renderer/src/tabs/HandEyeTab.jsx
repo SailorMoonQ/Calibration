@@ -21,10 +21,10 @@ import { computeCoverage, cellIndexFor } from '../lib/coverage.js';
 import { api, pickFolder, pickSaveFile, pickOpenFile, openPath, posesWsUrl } from '../api/client.js';
 import { HandEyeGuide } from '../components/CaptureGuide.jsx';
 import { guideFrame, poseProblem } from '../lib/handEyeGuide.js';
+import { pushCaptureUndo } from '../lib/captureHistory.js';
 import { useVoicePrompts } from '../lib/voice.js';
 import { useVoiceCommands } from '../lib/voiceControl.js';
 
-const UNDO_LIMIT = 20;
 const CAMERA_SLOT_RE = /(?:^|\/)(head|left|right|back)(?:\/|$)/;
 
 function cameraSlotFromSource(...sources) {
@@ -215,9 +215,7 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
 
   // Undo stack — bounded LIFO, entries: { kind:'snap'|'drop', path, trashPath? }
   const undoStackRef = useRef([]);
-  const pushUndo = (entry) => {
-    undoStackRef.current = [entry, ...undoStackRef.current].slice(0, UNDO_LIMIT);
-  };
+  const pushUndo = entry => pushCaptureUndo(undoStackRef.current, entry);
 
   // Keep a ref-shadowed count so the keyboard handler can read it without
   // closing over stale state.
@@ -379,8 +377,17 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
           count = r.n;
         } catch (e) {
           if (attempt === 1) {
-            setStatus(t('handeye.imagePoseAppendFailed', { error: e.message }), true);
+            if (currentSession.current.datasetPath !== dir || currentSession.current.setup !== setup) return false;
+            // The image reached disk. Keep it visible and undoable, but leave
+            // it out of paired coverage and stop before creating more orphans.
             setAutoCapture(false);
+            pushUndo({ kind: 'snap', path: imagePath });
+            setStatus(t('handeye.imagePoseAppendFailed', { error: e.message }), true);
+            const files = await api.listDataset(dir);
+            if (currentSession.current.datasetPath === dir) {
+              setDatasetFiles(files.files);
+              setSelected(files.files.indexOf(imagePath) + 1 || files.files.length);
+            }
             return false;
           }
         }
@@ -812,8 +819,10 @@ export function HandEyeTab({ active, solvePattern, setSolvePattern, tweaks }) {
           ]}/>
           {viewMode === 'live' && (
             <Seg value={captureMode} onChange={value => {
-              setCaptureMode(value);
-              setAutoCapture(false);
+              if (value !== captureMode) {
+                setCaptureMode(value);
+                setAutoCapture(false);
+              }
             }} options={[
               { value: 'free', label: t('guide.free') },
               { value: 'pose', label: t('guide.pose') },
